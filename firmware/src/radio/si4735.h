@@ -232,6 +232,15 @@ extern "C" {
 #define MIN_DELAY_WAIT_SEND_LOOP      300u  /**< µs per waitToSend loop */
 #define MAX_SEEK_TIME                 8000u /**< ms maximum seek time */
 
+/** ms waitToSend() polls for CTS before giving up (POWER_UP needs ~110 ms) */
+#ifndef MAX_WAIT_TO_SEND_MS
+#define MAX_WAIT_TO_SEND_MS           250u
+#endif
+/** CTS polls done with a short busy-wait before waitToSend() starts sleeping 1 ms per poll */
+#define WAIT_TO_SEND_FAST_POLLS       5u
+/** How often a response with the ERR bit set is read again before giving up */
+#define MAX_ERR_RETRIES               5
+
 /* =========================================================================
  * Misc defaults
  * ========================================================================= */
@@ -576,6 +585,12 @@ typedef union {
     } raw;
 } si47x_rds_blockb;
 
+/*
+ * NOTE: do not use this union on PIC32/ARM. The 17-bit mjd field crosses a
+ * 32-bit boundary, so 32-bit GCC moves it (sizeof becomes 8 and mjd reads
+ * wrong bits). It only works on 8-bit AVR. si4735.c decodes the fields with
+ * shifts instead; the type is kept for source compatibility.
+ */
 typedef union {
     struct {
         uint32_t offset       : 5;
@@ -663,7 +678,14 @@ typedef union {
 /* --- Initialisation & power ----------------------------------------------- */
 void si4735_init(void);
 void si4735_reset(void);
-void si4735_waitToSend(void);
+/**
+ * Wait until the chip reports CTS (Clear To Send).
+ * @return false if it did not answer within MAX_WAIT_TO_SEND_MS
+ *         (chip missing, held in reset, or bus fault).
+ */
+bool si4735_waitToSend(void);
+/** Result of the most recent waitToSend(): false = chip did not answer. */
+bool si4735_isResponding(void);
 
 void si4735_setup(uint8_t resetPin, uint8_t defaultFunction);
 void si4735_detailed_setup(uint8_t resetPin, uint8_t ctsIntEnable,

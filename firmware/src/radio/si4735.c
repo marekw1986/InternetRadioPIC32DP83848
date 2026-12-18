@@ -29,6 +29,7 @@ static bool rdsEndGroupA = false;
 static bool rdsEndGroupB = false;
 
 static int16_t deviceAddress = SI473X_ADDR_SEN_LOW;
+static bool    deviceResponding = true; /* result of the last waitToSend() */
 
 /* Timing */
 static uint16_t  maxDelaySetFrequency = MAX_DELAY_AFTER_SET_FREQUENCY;
@@ -79,6 +80,19 @@ static int8_t  audioMuteMcuPin  = -1;
 static void _sendSSBModeProperty(void);
 static void _disableFmDebug(void);
 
+/* Read the 3-byte AGC status response (shared by AM/FM and SSB queries). */
+static void _readAgcStatus(void)
+{
+    for (int retry = 0; retry < MAX_ERR_RETRIES; retry++) {
+        if (!si4735_waitToSend()) break;
+        hal_i2c_request_from((uint8_t)deviceAddress, 3);
+        currentAgcStatus.raw[0] = hal_i2c_read();
+        currentAgcStatus.raw[1] = hal_i2c_read();
+        currentAgcStatus.raw[2] = hal_i2c_read();
+        if (!currentAgcStatus.refined.ERR) break;
+    }
+}
+
 /* =========================================================================
  * Initialisation
  * ========================================================================= */
@@ -106,15 +120,40 @@ void si4735_reset(void)
  * Wait until the device signals CTS (Clear To Send)
  * ========================================================================= */
 
-void si4735_waitToSend(void)
+bool si4735_waitToSend(void)
 {
-    uint8_t status;
-    do {
-        hal_delay_us(MIN_DELAY_WAIT_SEND_LOOP);
-        hal_i2c_request_from((uint8_t)deviceAddress, 1);
-        status = hal_i2c_read();
-    } while (!(status & 0x80));
+    uint8_t  status;
+    uint8_t  polls = 0;
+    uint32_t start = hal_get_tick_ms();
+
+    for (;;) {
+        /* Most commands finish within a few polls; after that, sleep
+         * 1 ms per poll so long waits (POWER_UP ~110 ms) yield the CPU. */
+        if (polls < WAIT_TO_SEND_FAST_POLLS) {
+            hal_delay_us(MIN_DELAY_WAIT_SEND_LOOP);
+            polls++;
+        } else {
+            hal_delay_ms(1);
+        }
+
+        /* A NACK / bus error returns 0 bytes: treat as "not ready"
+         * instead of reading the 0xFF filler as CTS. */
+        if (hal_i2c_request_from((uint8_t)deviceAddress, 1) == 1) {
+            status = hal_i2c_read();
+            if (status & 0x80) {
+                deviceResponding = true;
+                return true;
+            }
+        }
+
+        if ((uint32_t)(hal_get_tick_ms() - start) >= MAX_WAIT_TO_SEND_MS) {
+            deviceResponding = false;
+            return false;
+        }
+    }
 }
+
+bool si4735_isResponding(void) { return deviceResponding; }
 
 /* =========================================================================
  * GPIO
@@ -329,12 +368,13 @@ void si4735_getFirmware(void)
     hal_i2c_write(GET_REV);
     hal_i2c_end_transmission();
 
-    do {
-        si4735_waitToSend();
+    for (int retry = 0; retry < MAX_ERR_RETRIES; retry++) {
+        if (!si4735_waitToSend()) break;
         hal_i2c_request_from((uint8_t)deviceAddress, 9);
         for (int i = 0; i < 9; i++)
             firmwareInfo.raw[i] = hal_i2c_read();
-    } while (firmwareInfo.resp.ERR);
+        if (!firmwareInfo.resp.ERR) break;
+    }
 }
 
 uint8_t si4735_getFirmwarePN(void)      { return firmwareInfo.resp.PN;       }
@@ -465,12 +505,13 @@ void si4735_getStatus(uint8_t INTACK, uint8_t CANCEL)
     hal_i2c_write(status.raw);
     hal_i2c_end_transmission();
 
-    do {
-        si4735_waitToSend();
+    for (int retry = 0; retry < MAX_ERR_RETRIES; retry++) {
+        if (!si4735_waitToSend()) break;
         hal_i2c_request_from((uint8_t)deviceAddress, (uint8_t)limitResp);
         for (int i = 0; i < limitResp; i++)
             currentStatus.raw[i] = hal_i2c_read();
-    } while (currentStatus.resp.ERR);
+        if (!currentStatus.resp.ERR) break;
+    }
 
     si4735_waitToSend();
 }
@@ -562,13 +603,7 @@ void si4735_getAutomaticGainControl(void)
     hal_i2c_write(cmd);
     hal_i2c_end_transmission();
 
-    do {
-        si4735_waitToSend();
-        hal_i2c_request_from((uint8_t)deviceAddress, 3);
-        currentAgcStatus.raw[0] = hal_i2c_read();
-        currentAgcStatus.raw[1] = hal_i2c_read();
-        currentAgcStatus.raw[2] = hal_i2c_read();
-    } while (currentAgcStatus.refined.ERR);
+    _readAgcStatus();
 }
 
 void si4735_setAutomaticGainControl(uint8_t AGCDIS, uint8_t AGCIDX)
@@ -1041,11 +1076,11 @@ void si4735_seekPreviousStation(void)
 void si4735_seekStationProgress(void (*showFunc)(uint16_t f), uint8_t up_down)
 {
     si47x_frequency freq;
-    uint32_t elapsed_seek;
+    uint32_t start_seek;
 
     if (lastMode == SSB_CURRENT_MODE) return;
 
-    elapsed_seek = 0; /* TODO: replace with hal_get_tick_ms() if available */
+    start_seek = hal_get_tick_ms();
 
     do {
         si4735_seekStation(up_down, 0);
@@ -1056,11 +1091,9 @@ void si4735_seekStationProgress(void (*showFunc)(uint16_t f), uint8_t up_down)
         freq.raw.FREQL       = currentStatus.resp.READFREQL;
         currentWorkFrequency = freq.value;
         if (showFunc != NULL) showFunc(freq.value);
-        elapsed_seek += (uint32_t)(maxDelaySetFrequency * 2 +
-                                   (MAX_DELAY_AFTER_SET_FREQUENCY << 2));
     } while (!currentStatus.resp.VALID
           && !currentStatus.resp.BLTF
-          && elapsed_seek < maxSeekTime);
+          && (uint32_t)(hal_get_tick_ms() - start_seek) < maxSeekTime);
 }
 
 void si4735_seekStationProgressWithStop(void (*showFunc)(uint16_t f),
@@ -1068,7 +1101,7 @@ void si4735_seekStationProgressWithStop(void (*showFunc)(uint16_t f),
                                          uint8_t up_down)
 {
     si47x_frequency freq;
-    uint32_t elapsed_seek = 0;
+    uint32_t start_seek = hal_get_tick_ms();
 
     if (lastMode == SSB_CURRENT_MODE) return;
 
@@ -1082,11 +1115,9 @@ void si4735_seekStationProgressWithStop(void (*showFunc)(uint16_t f),
         currentWorkFrequency = freq.value;
         if (showFunc != NULL) showFunc(freq.value);
         if (stopSeeking != NULL && stopSeeking()) return;
-        elapsed_seek += (uint32_t)(maxDelaySetFrequency * 2 +
-                                   (MAX_DELAY_AFTER_SET_FREQUENCY << 2));
     } while (!currentStatus.resp.VALID
           && !currentStatus.resp.BLTF
-          && elapsed_seek < maxSeekTime);
+          && (uint32_t)(hal_get_tick_ms() - start_seek) < maxSeekTime);
 }
 
 void si4735_setSeekAmLimits(uint16_t bottom, uint16_t top)
@@ -1318,12 +1349,13 @@ void si4735_getRdsStatus(uint8_t INTACK, uint8_t MTFIFO, uint8_t STATUSONLY)
     hal_i2c_write(rds_cmd.raw);
     hal_i2c_end_transmission();
 
-    do {
-        si4735_waitToSend();
+    for (int retry = 0; retry < MAX_ERR_RETRIES; retry++) {
+        if (!si4735_waitToSend()) break;
         hal_i2c_request_from((uint8_t)deviceAddress, 13);
         for (uint8_t i = 0; i < 13; i++)
             currentRdsStatus.raw[i] = hal_i2c_read();
-    } while (currentRdsStatus.resp.ERR);
+        if (!currentRdsStatus.resp.ERR) break;
+    }
     hal_delay_us(550);
 }
 
@@ -1515,26 +1547,56 @@ void si4735_mjdConverter(uint32_t mjd, uint32_t *year,
     *year  = (uint32_t)(100UL * (njd - 49UL) + (*year) + ljd);
 }
 
+/*
+ * Decode an RDS group 4A (Clock Time) from the current RDS status.
+ *
+ * The si47x_rds_date_time bitfield union cannot be used on PIC32: its
+ * 17-bit mjd field would straddle a 32-bit boundary, which MIPS GCC does
+ * not allow, so the compiler moves it (sizeof becomes 8, mjd reads garbage).
+ * The fields are therefore extracted with explicit shifts (IEC 62106 layout):
+ *   Block B bits 1..0  : MJD bits 16..15
+ *   Block C bits 15..1 : MJD bits 14..0,  bit 0 : hour bit 4
+ *   Block D bits 15..12: hour bits 3..0,  11..6 : minute,
+ *           bit 5      : offset sense (1 = negative), 4..0 : offset (x 30 min)
+ */
+typedef struct {
+    uint32_t mjd;
+    uint16_t hour;
+    uint16_t minute;
+    uint8_t  offset;       /* local time offset in half hours */
+    uint8_t  offset_sense; /* 0 = UTC + offset, 1 = UTC - offset */
+} rds_clock_time;
+
+static void _decodeRdsClockTime(rds_clock_time *ct)
+{
+    uint8_t bl = currentRdsStatus.resp.BLOCKBL;
+    uint8_t ch = currentRdsStatus.resp.BLOCKCH;
+    uint8_t cl = currentRdsStatus.resp.BLOCKCL;
+    uint8_t dh = currentRdsStatus.resp.BLOCKDH;
+    uint8_t dl = currentRdsStatus.resp.BLOCKDL;
+
+    ct->mjd          = ((uint32_t)(bl & 0x03u) << 15) | ((uint32_t)ch << 7) | (cl >> 1);
+    ct->hour         = (uint16_t)(((cl & 0x01u) << 4) | (dh >> 4));
+    ct->minute       = (uint16_t)(((dh & 0x0Fu) << 2) | (dl >> 6));
+    ct->offset_sense = (uint8_t)((dl >> 5) & 0x01u);
+    ct->offset       = (uint8_t)(dl & 0x1Fu);
+}
+
 char *si4735_getRdsTime(void)
 {
-    si47x_rds_date_time dt;
+    rds_clock_time ct;
     uint16_t minute, hour;
 
     if (si4735_getRdsGroupType() != 4) return NULL;
 
-    dt.raw[4] = currentRdsStatus.resp.BLOCKBL;
-    dt.raw[5] = currentRdsStatus.resp.BLOCKBH;
-    dt.raw[2] = currentRdsStatus.resp.BLOCKCL;
-    dt.raw[3] = currentRdsStatus.resp.BLOCKCH;
-    dt.raw[0] = currentRdsStatus.resp.BLOCKDL;
-    dt.raw[1] = currentRdsStatus.resp.BLOCKDH;
+    _decodeRdsClockTime(&ct);
+    minute = ct.minute;
+    hour   = ct.hour;
 
-    minute = dt.refined.minute;
-    hour   = dt.refined.hour;
-
-    char offset_sign = (dt.refined.offset_sense == 1) ? '+' : '-';
-    int  offset_h    = (int)((dt.refined.offset * 30) / 60);
-    int  offset_m    = (int)((dt.refined.offset * 30) - (uint32_t)(offset_h * 60));
+    /* RDS: sense bit 1 means a negative offset (west of UTC) */
+    char offset_sign = (ct.offset_sense == 1) ? '-' : '+';
+    int  offset_h    = (ct.offset * 30) / 60;
+    int  offset_m    = (ct.offset * 30) - (offset_h * 60);
 
     if (offset_h > 12 || offset_m > 60 || hour > 24 || minute > 60)
         return NULL;
@@ -1553,28 +1615,23 @@ char *si4735_getRdsTime(void)
 
 char *si4735_getRdsDateTime(void)
 {
-    si47x_rds_date_time dt;
+    rds_clock_time ct;
     uint16_t minute, hour;
-    uint32_t mjd = 0, day, month, year;
+    uint32_t mjd, day, month, year;
 
     if (si4735_getRdsGroupType() != 4) return NULL;
 
-    dt.raw[4] = currentRdsStatus.resp.BLOCKBL;
-    dt.raw[5] = currentRdsStatus.resp.BLOCKBH;
-    dt.raw[2] = currentRdsStatus.resp.BLOCKCL;
-    dt.raw[3] = currentRdsStatus.resp.BLOCKCH;
-    dt.raw[0] = currentRdsStatus.resp.BLOCKDL;
-    dt.raw[1] = currentRdsStatus.resp.BLOCKDH;
-
-    mjd    = dt.refined.mjd;
-    minute = dt.refined.minute;
-    hour   = dt.refined.hour;
+    _decodeRdsClockTime(&ct);
+    mjd    = ct.mjd;
+    minute = ct.minute;
+    hour   = ct.hour;
 
     si4735_mjdConverter(mjd, &year, &month, &day);
 
-    char offset_sign = (dt.refined.offset_sense == 1) ? '+' : '-';
-    int  offset_h    = (int)((dt.refined.offset * 30) / 60);
-    int  offset_m    = (int)((dt.refined.offset * 30) - (uint32_t)(offset_h * 60));
+    /* RDS: sense bit 1 means a negative offset (west of UTC) */
+    char offset_sign = (ct.offset_sense == 1) ? '-' : '+';
+    int  offset_h    = (ct.offset * 30) / 60;
+    int  offset_m    = (ct.offset * 30) - (offset_h * 60);
 
     if (offset_h > 12 || offset_m > 60 || hour > 24 || minute > 60
             || day > 31 || month > 12)
@@ -1602,30 +1659,24 @@ bool si4735_getRdsDateTimeParts(uint16_t *rYear, uint16_t *rMonth,
                                  uint16_t *rDay,  uint16_t *rHour,
                                  uint16_t *rMinute)
 {
-    si47x_rds_date_time dt;
+    rds_clock_time ct;
     int16_t  local_minute;
     uint16_t minute, hour;
     uint32_t mjd, day, month, year;
 
     if (si4735_getRdsGroupType() != 4) return false;
 
-    dt.raw[4] = currentRdsStatus.resp.BLOCKBL;
-    dt.raw[5] = currentRdsStatus.resp.BLOCKBH;
-    dt.raw[2] = currentRdsStatus.resp.BLOCKCL;
-    dt.raw[3] = currentRdsStatus.resp.BLOCKCH;
-    dt.raw[0] = currentRdsStatus.resp.BLOCKDL;
-    dt.raw[1] = currentRdsStatus.resp.BLOCKDH;
-
-    mjd    = dt.refined.mjd;
-    minute = dt.refined.minute;
-    hour   = dt.refined.hour;
+    _decodeRdsClockTime(&ct);
+    mjd    = ct.mjd;
+    minute = ct.minute;
+    hour   = ct.hour;
 
     local_minute = (int16_t)(((int16_t)hour * 60 + (int16_t)minute)
-                   + (int16_t)(dt.refined.offset * 30)
-                     * (dt.refined.offset_sense == 1 ? -1 : 1));
+                   + (int16_t)(ct.offset * 30)
+                     * (ct.offset_sense == 1 ? -1 : 1));
 
-    if (local_minute < 0)    { local_minute += 1440; mjd--; }
-    else if (local_minute > 1440) { local_minute -= 1440; mjd++; }
+    if (local_minute < 0)          { local_minute += 1440; mjd--; }
+    else if (local_minute >= 1440) { local_minute -= 1440; mjd++; }
 
     si4735_mjdConverter(mjd, &year, &month, &day);
     hour   = (uint16_t)local_minute / 60;
@@ -1757,13 +1808,7 @@ void si4735_getSsbAgcStatus(void)
     hal_i2c_begin_transmission((uint8_t)deviceAddress);
     hal_i2c_write(SSB_AGC_STATUS);
     hal_i2c_end_transmission();
-    do {
-        si4735_waitToSend();
-        hal_i2c_request_from((uint8_t)deviceAddress, 3);
-        currentAgcStatus.raw[0] = hal_i2c_read();
-        currentAgcStatus.raw[1] = hal_i2c_read();
-        currentAgcStatus.raw[2] = hal_i2c_read();
-    } while (currentAgcStatus.refined.ERR);
+    _readAgcStatus();
 }
 
 /* =========================================================================
@@ -1782,12 +1827,13 @@ si47x_firmware_query_library si4735_queryLibraryId(void)
     hal_i2c_write(SI473X_ANALOG_AUDIO);
     hal_i2c_end_transmission();
 
-    do {
-        si4735_waitToSend();
+    for (int retry = 0; retry < MAX_ERR_RETRIES; retry++) {
+        if (!si4735_waitToSend()) break;
         hal_i2c_request_from((uint8_t)deviceAddress, 8);
         for (int i = 0; i < 8; i++)
             libraryID.raw[i] = hal_i2c_read();
-    } while (libraryID.resp.ERR);
+        if (!libraryID.resp.ERR) break;
+    }
 
     hal_delay_us(2500);
     return libraryID;

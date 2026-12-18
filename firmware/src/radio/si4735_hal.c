@@ -6,40 +6,102 @@
  * (plib.h: I2CStart, I2CSendByte, I2CGetByte, etc.) on channel I2C1.
  * I2C1 is assumed to already be configured and enabled by MHC-generated
  * code, so this file only performs transactions ? no module init/clock
- * setup is duplicated here. GPIO and timing sections below still contain
- * TODOs ? fill those in with your project's reset-pin implementation.
+ * setup is duplicated here. GPIO section below still contains TODOs ?
+ * fill those in with your project's reset-pin implementation.
+ *
+ * Every wait on the I2C hardware is bounded by HAL_I2C_TIMEOUT_US, so a
+ * missing chip or a stuck bus returns an error instead of hanging.
  */
 
 #include "si4735_hal.h"
 
+#include "peripheral/coretimer/plib_coretimer.h"
+#include "plib.h"
+
+#if SI4735_HAL_USE_RTOS
+#include "FreeRTOS.h"
+#include "task.h"
+#endif
+
 /* -------------------------------------------------------------------------
- * Internal receive buffer
+ * Internal buffers
  * The SI4735 sends at most 13 bytes in a single response (RDS status).
  * 16 bytes gives comfortable headroom.
  * ------------------------------------------------------------------------- */
 #define HAL_RX_BUF_SIZE 16
+#define HAL_TX_BUF_SIZE 16
 
-static uint8_t  _rx_buf[HAL_RX_BUF_SIZE];
-static uint8_t  _rx_count  = 0;
-static uint8_t  _rx_index  = 0;
-static uint8_t  _i2c_addr  = 0;
+/**
+ * Longest time to wait for any single I2C bus step (start, one byte, ack,
+ * stop). One byte at 100 kHz takes ~90 us, so 2 ms only fires when the bus
+ * or the slave is really stuck.
+ */
+#define HAL_I2C_TIMEOUT_US 2000u
+
+#define CORE_TICKS_PER_US (CORE_TIMER_FREQUENCY / 1000000u)
+
+static uint8_t _rx_buf[HAL_RX_BUF_SIZE];
+static uint8_t _rx_count = 0;
+static uint8_t _rx_index = 0;
+
+static uint8_t _tx_buf[HAL_TX_BUF_SIZE];
+static uint8_t _tx_count = 0;
+static uint8_t _i2c_addr = 0;
 
 /* =========================================================================
- * I2C ? legacy Microchip Peripheral Library (plib.h) implementation
- *
- * Uses I2C1 (this project's bug-free channel ? I2C1A/the FIXTRIS pin-glitch
- * workaround was only needed on a different, now-retired I2C3 setup and
- * has been removed). The module itself is assumed to already be
- * configured and enabled by MHC-generated init code, so this file only
- * performs transactions ? it does not call I2CConfigure/I2CEnable.
+ * I2C low-level helpers (all bounded)
  * ========================================================================= */
 
-#include "peripheral/coretimer/plib_coretimer.h"
-//#include "i2c.h"
-#include "plib.h"
+/** Spin until @p cond is true; jump to the function's `fail:` label on timeout. */
+#define WAIT_OR_FAIL(cond)                                                  \
+    do {                                                                    \
+        uint32_t _t0 = _CP0_GET_COUNT();                                    \
+        while (!(cond)) {                                                   \
+            if ((_CP0_GET_COUNT() - _t0) >=                                 \
+                    (HAL_I2C_TIMEOUT_US * CORE_TICKS_PER_US))               \
+                goto fail;                                                  \
+        }                                                                   \
+    } while (0)
 
-static uint8_t _tx_buf[16];
-static uint8_t _tx_count = 0;
+/** Wait for the bus to be idle, then generate a START condition. */
+static bool _i2c_start(void)
+{
+    WAIT_OR_FAIL(I2CBusIsIdle(I2C1));
+    if (I2CStart(I2C1) != I2C_SUCCESS)
+        return false;
+    WAIT_OR_FAIL(I2CGetStatus(I2C1) & I2C_START);
+    return true;
+fail:
+    return false;
+}
+
+/** Send one byte; true only if it was sent and ACKed. */
+static bool _i2c_send(uint8_t data)
+{
+    if (I2CSendByte(I2C1, data) != I2C_SUCCESS)
+        return false;
+    WAIT_OR_FAIL(I2CTransmissionHasCompleted(I2C1));
+    return I2CByteWasAcknowledged(I2C1);
+fail:
+    return false;
+}
+
+/** Generate STOP and wait (bounded) until the bus is idle again. */
+static void _i2c_stop(void)
+{
+    I2CStop(I2C1);
+    WAIT_OR_FAIL(I2CBusIsIdle(I2C1));
+    return;
+fail:
+    /* Bus did not go idle; clear sticky error flags so the next
+     * transaction gets a clean attempt. */
+    I2CClearStatus(I2C1, I2C_ARBITRATION_LOSS | I2C_TRANSMITTER_OVERFLOW |
+                         I2C_RECEIVER_OVERFLOW);
+}
+
+/* =========================================================================
+ * I2C public API
+ * ========================================================================= */
 
 void hal_i2c_begin_transmission(uint8_t address)
 {
@@ -49,7 +111,7 @@ void hal_i2c_begin_transmission(uint8_t address)
 
 uint8_t hal_i2c_write(uint8_t data)
 {
-    if (_tx_count < (uint8_t)sizeof(_tx_buf)) {
+    if (_tx_count < HAL_TX_BUF_SIZE) {
         _tx_buf[_tx_count++] = data;
         return 1;
     }
@@ -60,27 +122,24 @@ uint8_t hal_i2c_end_transmission(void)
 {
     uint8_t i;
 
-    I2CStart(I2C1);
-    while (!(I2CGetStatus(I2C1) & I2C_START)) { /* spin */ }
+    if (!_i2c_start()) {
+        _i2c_stop();
+        return 4; /* bus error / timeout (same code as Arduino Wire "other error") */
+    }
 
-    I2CSendByte(I2C1, (uint8_t)((_i2c_addr << 1) | 0)); /* address + W */
-    while (!I2CTransmissionHasCompleted(I2C1)) { /* spin */ }
-
-    if (!I2CByteWasAcknowledged(I2C1)) {
-        I2CStop(I2C1);
-        return 1; /* NACK on address */
+    if (!_i2c_send((uint8_t)((_i2c_addr << 1) | 0))) { /* address + W */
+        _i2c_stop();
+        return 2; /* NACK on address */
     }
 
     for (i = 0; i < _tx_count; i++) {
-        I2CSendByte(I2C1, _tx_buf[i]);
-        while (!I2CTransmissionHasCompleted(I2C1)) { /* spin */ }
-        if (!I2CByteWasAcknowledged(I2C1)) {
-            I2CStop(I2C1);
-            return 1; /* NACK on data byte */
+        if (!_i2c_send(_tx_buf[i])) {
+            _i2c_stop();
+            return 3; /* NACK on data byte */
         }
     }
 
-    I2CStop(I2C1);
+    _i2c_stop();
     return 0;
 }
 
@@ -92,33 +151,31 @@ uint8_t hal_i2c_request_from(uint8_t address, uint8_t count)
     _rx_index = 0;
     _rx_count = 0;
 
-    I2CStart(I2C1);
-    while (!(I2CGetStatus(I2C1) & I2C_START)) { /* spin */ }
+    if (!_i2c_start())
+        goto fail;
 
-    I2CSendByte(I2C1, (uint8_t)((address << 1) | 1)); /* address + R */
-    while (!I2CTransmissionHasCompleted(I2C1)) { /* spin */ }
-
-    if (!I2CByteWasAcknowledged(I2C1)) {
-        I2CStop(I2C1);
-        return 0; /* NACK on address ? device not responding */
-    }
+    if (!_i2c_send((uint8_t)((address << 1) | 1))) /* address + R */
+        goto fail;
 
     for (i = 0; i < count; i++) {
-        if (I2CReceiverEnable(I2C1, TRUE) == I2C_RECEIVE_OVERFLOW) {
-            break;
-        }
-        while (!I2CReceivedDataIsAvailable(I2C1)) { /* spin */ }
+        if (I2CReceiverEnable(I2C1, TRUE) != I2C_SUCCESS)
+            goto fail;
+        WAIT_OR_FAIL(I2CReceivedDataIsAvailable(I2C1));
         _rx_buf[i] = I2CGetByte(I2C1);
 
         /* ACK every byte except the last, per I2C protocol */
         I2CAcknowledgeByte(I2C1, (i < (uint8_t)(count - 1)) ? TRUE : FALSE);
-        while (!I2CAcknowledgeHasCompleted(I2C1)) { /* spin */ }
+        WAIT_OR_FAIL(I2CAcknowledgeHasCompleted(I2C1));
 
         _rx_count++;
     }
 
-    I2CStop(I2C1);
+    _i2c_stop();
     return _rx_count;
+
+fail:
+    _i2c_stop();
+    return _rx_count; /* bytes received before the failure (often 0) */
 }
 
 uint8_t hal_i2c_read(void)
@@ -189,25 +246,48 @@ void hal_gpio_mute_set(bool mute)
 
 /* =========================================================================
  * Timing
- *
- * Implemented with CORETIMER_DelayUs(), already available in this
- * project's existing plib.h-based code, so no new dependency is needed.
  * ========================================================================= */
 
 void hal_delay_ms(uint32_t ms)
 {
-    /* CORETIMER_DelayUs takes a 32-bit microsecond count; for delays longer
-     * than ~4 seconds this would overflow, so loop in 1 ms chunks. This is
-     * never an issue for the SI4735 driver (max single delay is 8 s seek
-     * timeout, handled by the driver's own elapsed-time loop, not a single
-     * blocking call here). */
+    if (ms == 0) return;
+#if SI4735_HAL_USE_RTOS
+    /* Block the calling task so other tasks (TCP/IP, audio) keep running.
+     * vTaskDelay(n) may return up to one tick early, so add one tick to
+     * guarantee at least @p ms. */
+    vTaskDelay(pdMS_TO_TICKS(ms) + 1);
+#else
     while (ms > 0) {
         CORETIMER_DelayUs(1000);
         ms--;
     }
+#endif
 }
 
 void hal_delay_us(uint32_t us)
 {
     CORETIMER_DelayUs(us);
+}
+
+uint32_t hal_get_tick_ms(void)
+{
+    /* Millisecond counter extended in software from the 32-bit core timer
+     * (which wraps every ~107 s at 40 MHz). Works before and after the
+     * scheduler starts. Harmony's SYS_TIME is not used because its headers
+     * clash with plib.h (both define INT_SOURCE).
+     *
+     * A wrap between two calls more than ~107 s apart is lost, but that only
+     * shifts the base: the driver uses this solely to time loops that call
+     * it every few hundred ms. Not reentrant: call from one task only. */
+    static uint32_t last_count = 0;
+    static uint32_t sub_ms_ticks = 0;
+    static uint32_t ms = 0;
+    const uint32_t ticks_per_ms = CORE_TIMER_FREQUENCY / 1000u;
+    uint32_t now = _CP0_GET_COUNT();
+
+    sub_ms_ticks += now - last_count;
+    last_count = now;
+    ms += sub_ms_ticks / ticks_per_ms;
+    sub_ms_ticks %= ticks_per_ms;
+    return ms;
 }

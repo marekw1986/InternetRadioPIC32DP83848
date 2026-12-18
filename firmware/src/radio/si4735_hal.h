@@ -19,6 +19,17 @@
 extern "C" {
 #endif
 
+/**
+ * @brief 1 = hal_delay_ms() blocks the calling FreeRTOS task (vTaskDelay),
+ *        0 = it busy-waits on the core timer.
+ * @details With 1, every si4735_* call that waits in milliseconds must run
+ *          from a task after the scheduler has started (e.g. APP_Tasks).
+ *          Use 0 only if you need the driver before the scheduler runs.
+ */
+#ifndef SI4735_HAL_USE_RTOS
+#define SI4735_HAL_USE_RTOS 1
+#endif
+
 /* =========================================================================
  * I2C
  * =========================================================================
@@ -42,13 +53,14 @@ uint8_t hal_i2c_write(uint8_t data);
 
 /**
  * @brief End the current I2C transaction and send a STOP condition.
- * @return 0 = success, non-zero = error code.
+ * @return 0 = success, 2 = NACK on address, 3 = NACK on data,
+ *         4 = bus error or timeout.
  */
 uint8_t hal_i2c_end_transmission(void);
 
 /**
  * @brief Request @p count bytes from @p address via I2C (repeated START or STOP+START).
- * @details Blocks until all bytes are received or a timeout occurs.
+ * @details Blocks until all bytes are received or a bus step times out.
  *          Bytes are stored internally and retrieved with hal_i2c_read().
  * @return Number of bytes actually received.
  */
@@ -100,11 +112,17 @@ void hal_gpio_mute_set(bool mute);
  * Timing
  * ========================================================================= */
 
-/** @brief Busy-wait for at least @p ms milliseconds. */
+/**
+ * @brief Wait for at least @p ms milliseconds.
+ * @details Yields to other tasks when SI4735_HAL_USE_RTOS is 1.
+ */
 void hal_delay_ms(uint32_t ms);
 
 /** @brief Busy-wait for at least @p us microseconds. */
 void hal_delay_us(uint32_t us);
+
+/** @brief Free-running millisecond counter (wraps after ~49 days). */
+uint32_t hal_get_tick_ms(void);
 
 #ifdef __cplusplus
 }

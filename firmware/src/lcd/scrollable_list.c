@@ -53,7 +53,7 @@ uint8_t scrollable_list_restore_previous_id(void) {
 
 void scrollable_list_reset_back_stack(void) {
     back_stack_index = -1;
-    SYS_CONSOLE_PRINT("Back stack index set to -1");
+    SYS_CONSOLE_PRINT("Back stack index set to %d\r\n", back_stack_index);
     memset(back_stack, 0x00, sizeof(back_stack));
 }
 
