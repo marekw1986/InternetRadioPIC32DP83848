@@ -79,8 +79,13 @@ bool si4735_comms_test(void)
     SYS_CONSOLE_PRINT("\r\n--- SI4735 communication test ---\r\n");
 
     /* ------------------------------------------------------------------
-     * Step 1: I2C address probe (does anything respond at all?)
+     * Step 1: Hardware reset (RF8), then I2C address probe
+     * (does anything respond at all?). The chip does not ACK while RST
+     * is low, so reset it first to release it.
      * ------------------------------------------------------------------ */
+    SYS_CONSOLE_PRINT("Pulsing RST (RF8)...\r\n");
+    si4735_reset();
+
     addr_low  = _probe_i2c_address(SI473X_ADDR_SEN_LOW);   /* 0x11 */
     addr_high = _probe_i2c_address(SI473X_ADDR_SEN_HIGH);  /* 0x63 */
 
@@ -93,6 +98,7 @@ bool si4735_comms_test(void)
         SYS_CONSOLE_PRINT("FAIL: no device responded on I2C. Check:\r\n");
         SYS_CONSOLE_PRINT("  - SDA/SCL wiring and pull-ups\r\n");
         SYS_CONSOLE_PRINT("  - SI4735 VDD and GND\r\n");
+        SYS_CONSOLE_PRINT("  - RST line (RF8, pin 53) goes high after reset\r\n");
         SYS_CONSOLE_PRINT("  - I2C1 peripheral enabled and configured\r\n");
         return false;
     }

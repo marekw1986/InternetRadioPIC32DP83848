@@ -83,8 +83,9 @@ void hal_i2c_set_clock(uint32_t hz);
  * ========================================================================= */
 
 /**
- * @brief Configure the SI4735 RESET pin as a digital output and drive it HIGH.
- * @details Call once during initialisation before the first hal_gpio_reset_set().
+ * @brief Configure the SI4735 RESET pin (RF8) as a digital output, driven LOW
+ *        (chip held in reset).
+ * @details Call before the first hal_gpio_reset_set(); si4735_reset() does this.
  */
 void hal_gpio_reset_init(void);
 

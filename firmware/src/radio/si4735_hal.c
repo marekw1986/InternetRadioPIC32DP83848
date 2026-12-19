@@ -6,8 +6,8 @@
  * (plib.h: I2CStart, I2CSendByte, I2CGetByte, etc.) on channel I2C1.
  * I2C1 is assumed to already be configured and enabled by MHC-generated
  * code, so this file only performs transactions ? no module init/clock
- * setup is duplicated here. GPIO section below still contains TODOs ?
- * fill those in with your project's reset-pin implementation.
+ * setup is duplicated here. The SI4735 RST line is RF8; the optional mute
+ * pin functions below are still TODO stubs.
  *
  * Every wait on the I2C hardware is bounded by HAL_I2C_TIMEOUT_US, so a
  * missing chip or a stuck bus returns an error instead of hanging.
@@ -198,24 +198,29 @@ void hal_i2c_set_clock(uint32_t hz)
  * GPIO
  * ========================================================================= */
 
+/*
+ * SI4735 RST (active low) is on RF8, pin 53 of the 100-pin package
+ * (SCL3/SDO3/U1TX/RF8). I2C3, SPI3 and UART1 must stay disabled, or they
+ * take the pin over. PORTF has no analog function, so no ANSEL setup.
+ * SET/CLR registers are used so other PORTF pins are never touched.
+ */
+#define SI4735_RST_MASK (1u << 8)
+
 void hal_gpio_reset_init(void)
 {
-    /* TODO: configure your RESET pin as a digital output, drive HIGH.
-     *
-     * Example PIC32MX (RB5):
-     *   TRISBbits.TRISB5 = 0;   // output
-     *   LATBbits.LATB5   = 1;   // high = device released
-     */
+    /* Latch LOW before enabling the output, so the pin goes straight from
+     * input to "held in reset" without a glitch high. */
+    ODCFCLR  = SI4735_RST_MASK; /* push-pull */
+    LATFCLR  = SI4735_RST_MASK;
+    TRISFCLR = SI4735_RST_MASK; /* output */
 }
 
 void hal_gpio_reset_set(bool high)
 {
-    /* TODO: drive your RESET pin.
-     *
-     * Example PIC32MX (RB5):
-     *   LATBbits.LATB5 = high ? 1 : 0;
-     */
-    (void)high;
+    if (high)
+        LATFSET = SI4735_RST_MASK; /* released */
+    else
+        LATFCLR = SI4735_RST_MASK; /* held in reset */
 }
 
 static int8_t _mute_pin = -1;
