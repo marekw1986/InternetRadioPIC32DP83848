@@ -81,6 +81,7 @@ const char* VS1053_get_state_description(void);
 void VS1053B_apply_patch(void);
 void VS1053_startLineInPassthrough(void);
 void VS1053_stopLineInPassthrough(void);
+bool VS1053_isLineInActive(void);
 
 
 #ifdef	__cplusplus

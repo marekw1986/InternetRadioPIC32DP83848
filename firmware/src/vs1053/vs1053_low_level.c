@@ -140,7 +140,10 @@ void VS1053_low_level_init(void) {
 }
 
 void VS1053_soft_reset(void) {
-    VS1053_write_register(SCI_MODE, (1 << SM_RESET));
+    /* Keep SM_SDINEW set: with it cleared the SDI port falls back to the
+       VS1002 DCLK/SDATA/BSYNC mode (datasheet 7.3), which this board's
+       xDCS wiring does not support. */
+    VS1053_write_register(SCI_MODE, (1 << SM_SDINEW) | (1 << SM_RESET));
     CORETIMER_DelayUs(2);
     while(!VS_DREQ_PIN) {}
 }

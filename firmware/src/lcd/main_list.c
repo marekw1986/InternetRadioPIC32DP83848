@@ -1,4 +1,6 @@
 #include <stddef.h>
+#include <stdbool.h>
+#include "definitions.h"
 #include "string.h"
 #include "hd44780.h"
 #include "main_list.h"
@@ -6,6 +8,34 @@
 #include "ui.h"
 #include "scrollable_list.h"
 #include "../vs1053/vs1053.h"
+#include "../radio/si4735.h"
+
+/* FM band and start frequency, in 10 kHz units (10000 = 100.00 MHz) */
+#define RADIO_FM_MIN_FREQ      8750u
+#define RADIO_FM_MAX_FREQ      10800u
+#define RADIO_FM_DEFAULT_FREQ  10000u
+#define RADIO_FM_STEP          10u
+/* Si4735 output at full scale; the listening level is set by the VS1053 */
+#define RADIO_SI4735_VOLUME    63u
+
+static bool radio_powered = false;
+
+/* Power up and tune the Si4735 once, then route its output (VS1053 LINE1/
+   LINE2) to the headphones/line out. Leaving radio mode happens inside the
+   VS1053 driver as soon as a stream or file is started. */
+static void radio_start(void) {
+    if (!radio_powered) {
+        si4735_setup(0, POWER_UP_FM);
+        si4735_setFM(RADIO_FM_MIN_FREQ, RADIO_FM_MAX_FREQ,
+                     RADIO_FM_DEFAULT_FREQ, RADIO_FM_STEP);
+        si4735_setVolume(RADIO_SI4735_VOLUME);
+        radio_powered = si4735_isResponding();
+        if (!radio_powered) {
+            SYS_CONSOLE_PRINT("Radio: Si4735 not responding\r\n");
+        }
+    }
+    VS1053_startLineInPassthrough();
+}
 #include "common.h"
 
 char* main_list_get_content(uint16_t number, char* working_buffer, size_t working_buffer_len, char* name, size_t name_len) {
@@ -67,8 +97,8 @@ void main_list_perform_action(void) {
 		break;
 		
 		case 4:
-        VS1053_startLineInPassthrough();
-        
+        radio_start();
+        ui_switch_state(UI_HANDLE_PLAY_SCREEN);
 		break;
 		
 		default:

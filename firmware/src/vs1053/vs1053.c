@@ -49,6 +49,7 @@ static int current_stream_ind = 1;
 
 static TCP_SOCKET VS_Socket = INVALID_SOCKET;
 static uint8_t last_volume = 0;
+static bool line_in_active = false;     /* VS1053 in PCM record/monitor mode */
 
 static StreamState_t StreamState = STREAM_HOME;
 static uint8_t consecutiveReadErrors = 0;
@@ -571,16 +572,51 @@ void VS1053_handle(void) {
     }
 }
 
+/* Volume 1..100 -> attenuation in 0.5 dB steps (SCI_VOL channel byte). */
+static uint8_t VS1053_volume_to_att(uint8_t vol) {
+  if (vol < 1) return 0xFE;
+  if (vol > 100) vol = 100;
+  int x = log10f(vol)*1000;
+  return (uint8_t)map(x, 0, 2000, 0xFE, 0x00);
+}
+
+/*
+ * Attenuation in 0.5 dB steps -> DAC_VOL value (datasheet 10.8.7, 11.8).
+ * Per channel byte: bits 3:0 = attenuation in -6 dB steps (0..15),
+ * bits 7:4 = gain in +0.5 dB steps (0..11). E.g. 1 -> 0xB1 (-0.5 dB).
+ */
+static uint16_t VS1053_att_to_dac_vol(uint8_t att) {
+  uint8_t coarse = (uint8_t)((att + 11u) / 12u);
+  uint8_t fine;
+  if (coarse > 15u) {
+    coarse = 15u;
+    fine = 0u;
+  } else {
+    fine = (uint8_t)(coarse * 12u - att);
+  }
+  uint8_t ch = (uint8_t)((fine << 4) | coarse);
+  return (uint16_t)(((uint16_t)ch << 8) | ch);
+}
+
+static void VS1053_write_dac_vol(uint16_t value) {
+  VS1053_write_register(SCI_WRAMADDR, 0xC045); /* DAC_VOL */
+  VS1053_write_register(SCI_WRAM, value);
+}
+
 void VS1053_setVolume(uint8_t vol) {
   if ((vol < 1) || (vol > 100)) return;
-  int x = log10f(vol)*1000;
-  uint8_t new_reg_value = map(x, 0, 2000, 0xFE, 0x00);//vol;
+  uint8_t new_reg_value = VS1053_volume_to_att(vol);
   last_volume = vol;
-  uint16_t value = new_reg_value;
-  value <<= 8;
-  value |= new_reg_value;
 
-  VS1053_write_register(SCI_VOL,value); // VOL
+  if (line_in_active) {
+    /* SCI_VOL writes are ignored while recording (datasheet 10.8.7) */
+    VS1053_write_dac_vol(VS1053_att_to_dac_vol(new_reg_value));
+  } else {
+    uint16_t value = new_reg_value;
+    value <<= 8;
+    value |= new_reg_value;
+    VS1053_write_register(SCI_VOL,value); // VOL
+  }
   
   #ifdef USE_LCD_UI
   ui_update_volume();
@@ -711,6 +747,7 @@ void VS1053_play_prev_audio_file_from_directory(void) {
 
 /*Always call VS1053_stop() before calling that function*/
 void VS1053_play_http_stream(const char* url) {
+    if (line_in_active) { VS1053_stopLineInPassthrough(); }
     if ((StreamState == STREAM_HOME) || (StreamState == STREAM_HTTP_RECONNECT_WAIT)) {
         if (parse_url(url, strlen(url), &uri)) {
             StreamState = STREAM_HTTP_BEGIN;
@@ -794,6 +831,7 @@ void VS1053_play_prev_http_stream_from_list(void) {
 /*Always call VS1053_stop() before calling that function*/
 void VS1053_play_file (char* url) {
     SYS_CONSOLE_PRINT("Playing file: %s\r\n", url);
+    if (line_in_active) { VS1053_stopLineInPassthrough(); }
     if (StreamState != STREAM_HOME) return;
     
     if (fsrc != SYS_FS_HANDLE_INVALID) {
@@ -975,6 +1013,8 @@ static char* get_path_of_next_audio_file_in_currently_played_dir(void) {
 }
 
 void VS1053_stop(void) {
+    /* Leaving line-in mode: put the chip back into decode mode */
+    if (line_in_active) { VS1053_stopLineInPassthrough(); }
     //Can be stopped only if it is actually playing
     switch (StreamState) {
         case STREAM_HTTP_BEGIN:
@@ -1074,6 +1114,7 @@ void VS1053_send_cmd_thread_safe(uint8_t cmd, uint32_t param) {
 }
 
 const char* VS1053_get_state_description(void) {
+    if (line_in_active) { return "FM radio"; }
     switch(StreamState) {
 //        case STREAM_HTTP_NAME_RESOLVE:
 //        case STREAM_HTTP_OBTAIN_SOCKET:            
@@ -1126,8 +1167,8 @@ void VS1053_startLineInPassthrough(void) {
        as it is only read at recording startup ? §10.8.1). */
     VS1053_write_register(SCI_AICTRL0, 44100);
 
-    /* Recording gain: 0 = automatic gain control (AGC).
-       Use 1024 for unity gain (1×) if you prefer fixed gain. */
+    /* Recording gain: 1024 = fixed unity gain (1×), 0 = AGC.
+       Fixed gain keeps the radio level steady. */
     VS1053_write_register(SCI_AICTRL1, 1024);
 
     /* Maximum AGC amplification: 1024 = 1×.  Only relevant when
@@ -1155,22 +1196,19 @@ void VS1053_startLineInPassthrough(void) {
     while (!VS_DREQ_PIN) {}
 
     /*
-     * Apply the mandatory VS1053b ADPCM encoder patch (§10.8.1).
-     * Without this patch, recording (and therefore monitoring) is broken
-     * on VS1053b/VS8053b.  This is the same patch your existing
-     * VS1053_startRecordingPCM() should also be calling.
+     * Load the VS1053b patches package, which includes the IMA ADPCM
+     * encoder fix the datasheet requires for recording (§10.8.1).
      */
     VS1053B_apply_patch();
     while (!VS_DREQ_PIN) {}
 
     /*
-     * Enable record monitoring via the hardware DAC_VOL register (§10.8.7).
-     * SCI_VOL writes are IGNORED while in ADPCM recording mode.
-     * DAC_VOL at address 0xC045: high byte = left ch, low byte = right ch.
-     * 0x0000 = 0 dB (full volume), see §10.8.7 table for attenuation steps.
+     * Set the monitoring level via the hardware DAC_VOL register (§10.8.7):
+     * SCI_VOL writes are ignored while recording.  From here on
+     * VS1053_setVolume() writes DAC_VOL as well.
      */
-    VS1053_write_register(SCI_WRAMADDR, 0xC045); /* DAC_VOL */
-    VS1053_write_register(SCI_WRAM,     0x0000); /* 0 dB both channels */
+    line_in_active = true;
+    VS1053_write_dac_vol(VS1053_att_to_dac_vol(VS1053_volume_to_att(last_volume)));
 
     StreamState = STREAM_HOME;
 
@@ -1189,18 +1227,28 @@ void VS1053_startLineInPassthrough(void) {
  * dependent features are available again.
  */
 void VS1053_stopLineInPassthrough(void) {
-    /* Mute via DAC_VOL before reset to avoid a loud pop (§10.8.7).
-       0xFEFE is not a valid DAC_VOL value; use 0x0E0E (-84 dB) instead,
-       or just pull volume to a safe low before the reset. */
-    VS1053_write_register(SCI_WRAMADDR, 0xC045);
-    VS1053_write_register(SCI_WRAM,     0x0E0E); /* ? -84 dB */
+    if (!line_in_active) { return; }
 
+    /* Mute via DAC_VOL before reset to avoid a pop (§10.8.7). */
+    VS1053_write_dac_vol(0x0E0E); /* -84 dB */
+
+    /* Clear the recording parameters so nothing is left for the decoder */
+    VS1053_write_register(SCI_AICTRL0, 0);
+    VS1053_write_register(SCI_AICTRL1, 0);
+    VS1053_write_register(SCI_AICTRL2, 0);
+    VS1053_write_register(SCI_AICTRL3, 0);
+
+    /* Soft reset with SM_ADPCM/SM_LINE1 cleared -> back to decode mode
+       (SM_SDINEW stays set, see VS1053_soft_reset()). */
     VS1053_soft_reset();
     while (!VS_DREQ_PIN) {}
 
-    /* Re-apply patch so normal decode features work again. */
+    /* Patches are lost on reset: load them again for normal decoding. */
     VS1053B_apply_patch();
     while (!VS_DREQ_PIN) {}
+
+    line_in_active = false;
+    VS1053_setVolume(last_volume);  /* restore SCI_VOL */
 
     StreamState = STREAM_HOME;
 
@@ -1209,6 +1257,10 @@ void VS1053_stopLineInPassthrough(void) {
     #endif
 
     SYS_CONSOLE_PRINT("VS1053: line-in passthrough stopped\r\n");
+}
+
+bool VS1053_isLineInActive(void) {
+    return line_in_active;
 }
 
 
