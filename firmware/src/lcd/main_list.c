@@ -27,6 +27,14 @@ static bool radio_powered = false;
 static char radio_info[24];     /* kept alive: the LCD may scroll from it */
 
 #define RADIO_MAX_BAD_POLLS    10u      /* consecutive failed status reads */
+/* 32.768 kHz crystal start-up after POWER_UP, before the first tune */
+#define RADIO_XTAL_STARTUP_MS  500u
+/* A tune completes in well under this */
+#define RADIO_TUNE_TIMEOUT_MS  300u
+/* Seek stops on a channel with at least this RSSI (dBuV) and SNR (dB).
+   Chip defaults are 20 / 3; lowered a little for weak indoor reception. */
+#define RADIO_SEEK_RSSI_MIN    15u
+#define RADIO_SEEK_SNR_MIN     3u
 
 static bool radio_freq_in_band(uint16_t freq) {
     return (freq >= RADIO_FM_MIN_FREQ) && (freq <= RADIO_FM_MAX_FREQ);
@@ -55,6 +63,25 @@ static uint16_t radio_read_frequency(void) {
 }
 
 /*
+ * Wait for the running tune to finish (STCINT), then acknowledge it so the
+ * next seek does not see a stale "complete" flag. False on timeout.
+ */
+static bool radio_wait_tune_complete(void) {
+    uint32_t start = hal_get_tick_ms();
+    bool done = false;
+
+    while (!done && (uint32_t)(hal_get_tick_ms() - start) < RADIO_TUNE_TIMEOUT_MS) {
+        si4735_getStatus(0, 0);
+        done = si4735_isStatusFresh() && si4735_getTuneCompleteTriggered();
+        if (!done) {
+            hal_delay_ms(10);
+        }
+    }
+    si4735_getStatus(1, 0);             /* INTACK: clear STCINT */
+    return done;
+}
+
+/*
  * Seek to the first station of the band. Tunes to the top of the band and
  * starts ONE hardware seek up with wrap-around, so the chip continues from
  * 87.5 MHz. The status is polled without CANCEL (si4735_getFrequency()
@@ -69,6 +96,9 @@ static uint16_t radio_seek_first_station(void) {
     uint8_t rssi = 0, snr = 0;
 
     si4735_setFrequency(RADIO_FM_MAX_FREQ);
+    if (!radio_wait_tune_complete()) {
+        SYS_CONSOLE_PRINT("Radio: tune to band top did not complete\r\n");
+    }
     si4735_seekStation(SEEK_UP, 1);
 
     while (!done) {
@@ -88,6 +118,10 @@ static uint16_t radio_seek_first_station(void) {
             valid = si4735_getStatusValid() && !si4735_getBandLimit();
             rssi = si4735_getReceivedSignalStrengthIndicator();
             snr = si4735_getStatusSNR();
+            SYS_CONSOLE_PRINT("Radio: seek done after %u ms: VALID=%u BLTF=%u RSSI=%u SNR=%u\r\n",
+                (unsigned)(hal_get_tick_ms() - start),
+                (unsigned)si4735_getStatusValid(), (unsigned)si4735_getBandLimit(),
+                (unsigned)rssi, (unsigned)snr);
         }
         radio_format_freq(radio_info, sizeof(radio_info), "Seek ", si4735_getStatusFrequency());
         ui_update_content_info(radio_info);
@@ -123,15 +157,26 @@ static uint16_t radio_seek_first_station(void) {
    or file is started. */
 static void radio_start(void) {
     if (!radio_powered) {
+        /* The driver default (10 ms) is too short for the crystal; this
+           applies to both power-ups below (setup and setFM). */
+        si4735_setMaxDelayPowerUp(RADIO_XTAL_STARTUP_MS);
         si4735_setup(0, POWER_UP_FM);
         si4735_setFM(RADIO_FM_MIN_FREQ, RADIO_FM_MAX_FREQ,
                      RADIO_FM_MIN_FREQ, RADIO_FM_STEP);
         si4735_setSeekFmLimits(RADIO_FM_MIN_FREQ, RADIO_FM_MAX_FREQ);
         si4735_setSeekFmSpacing(RADIO_FM_STEP);
+        si4735_setSeekFmRssiThreshold(RADIO_SEEK_RSSI_MIN);
+        si4735_setSeekFmSNRThreshold(RADIO_SEEK_SNR_MIN);
         si4735_setVolume(RADIO_SI4735_VOLUME);
         radio_powered = si4735_isResponding();
         if (!radio_powered) {
             SYS_CONSOLE_PRINT("Radio: Si4735 not responding\r\n");
+        } else {
+            si4735_getFirmware();
+            SYS_CONSOLE_PRINT("Radio: GET_REV PN=0x%02X FW %c.%c rev %c\r\n",
+                (unsigned)si4735_getFirmwarePN(),
+                si4735_getFirmwareFWMAJOR(), si4735_getFirmwareFWMINOR(),
+                si4735_getFirmwareCHIPREV());
         }
     }
 
