@@ -1251,8 +1251,10 @@ void VS1053_stopLineInPassthrough(void) {
     VS1053_setVolume(last_volume);  /* restore SCI_VOL */
 
     StreamState = STREAM_HOME;
+    mediainfo_clean();              /* drop the radio frequency "title" */
 
     #ifdef USE_LCD_UI
+    ui_clear_content_info();
     ui_clear_state_info();
     #endif
 

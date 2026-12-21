@@ -762,6 +762,12 @@ bool    si4735_getBandLimit(void);
 bool    si4735_getStatusValid(void);
 uint8_t si4735_getReceivedSignalStrengthIndicator(void);
 uint8_t si4735_getStatusSNR(void);
+/** Frequency from the last si4735_getStatus() reply (READFREQ), without
+ *  sending a new command, so it is safe to use while a seek is running. */
+uint16_t si4735_getStatusFrequency(void);
+/** True if the last si4735_getStatus() received a complete, error-free
+ *  reply. When false, the status getters still return the older values. */
+bool si4735_isStatusFresh(void);
 uint8_t si4735_getStatusMULT(void);
 uint16_t si4735_getAntennaTuningCapacitor(void);
 

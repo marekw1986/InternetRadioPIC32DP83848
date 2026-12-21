@@ -52,25 +52,49 @@ static uint8_t _i2c_addr = 0;
  * I2C low-level helpers (all bounded)
  * ========================================================================= */
 
-/** Spin until @p cond is true; jump to the function's `fail:` label on timeout. */
+#define HAL_I2C_TIMEOUT_TICKS (HAL_I2C_TIMEOUT_US * CORE_TICKS_PER_US)
+
+/**
+ * Spin until @p cond is true; jump to the function's `fail:` label on
+ * timeout. The condition is checked once more after the deadline: under
+ * FreeRTOS this task can be preempted for longer than the timeout between
+ * two checks, and by then the hardware has normally finished. Without the
+ * re-check such a preemption aborted good transfers half way.
+ */
 #define WAIT_OR_FAIL(cond)                                                  \
     do {                                                                    \
         uint32_t _t0 = _CP0_GET_COUNT();                                    \
         while (!(cond)) {                                                   \
-            if ((_CP0_GET_COUNT() - _t0) >=                                 \
-                    (HAL_I2C_TIMEOUT_US * CORE_TICKS_PER_US))               \
+            if ((_CP0_GET_COUNT() - _t0) >= HAL_I2C_TIMEOUT_TICKS) {        \
+                if (cond) break;                                            \
                 goto fail;                                                  \
+            }                                                               \
         }                                                                   \
     } while (0)
+
+/* SEN, RSEN, PEN, RCEN, ACKEN: a new bus event may only be started when
+ * all five are clear (PIC32 FRM, I2C chapter). */
+#define I2C_CON_BUSY_MASK 0x1Fu
+
+/** Clear sticky error flags (write collision, bus collision, overflow). */
+static void _i2c_clear_errors(void)
+{
+    I2C1STATCLR = _I2C1STAT_IWCOL_MASK | _I2C1STAT_BCL_MASK |
+                  _I2C1STAT_I2COV_MASK;
+}
 
 /** Wait for the bus to be idle, then generate a START condition. */
 static bool _i2c_start(void)
 {
-    WAIT_OR_FAIL(I2CBusIsIdle(I2C1));
+    _i2c_clear_errors();
+    WAIT_OR_FAIL(I2CBusIsIdle(I2C1) && ((I2C1CON & I2C_CON_BUSY_MASK) == 0));
     if (I2CStart(I2C1) != I2C_SUCCESS)
         return false;
-    WAIT_OR_FAIL(I2CGetStatus(I2C1) & I2C_START);
-    return true;
+    /* The S bit is set as soon as SDA falls, but the START sequence only
+     * ends when hardware clears SEN; writing TRN earlier is a write
+     * collision (IWCOL) and the address byte is lost. */
+    WAIT_OR_FAIL(!I2C1CONbits.SEN);
+    return !I2C1STATbits.BCL;
 fail:
     return false;
 }
@@ -80,23 +104,69 @@ static bool _i2c_send(uint8_t data)
 {
     if (I2CSendByte(I2C1, data) != I2C_SUCCESS)
         return false;
-    WAIT_OR_FAIL(I2CTransmissionHasCompleted(I2C1));
+    /* TBF clears after the 8 data bits, TRSTAT after the ACK bit. Waiting
+     * on both avoids reading a stale TRSTAT before transmission starts. */
+    WAIT_OR_FAIL(!I2C1STATbits.TBF && !I2C1STATbits.TRSTAT);
     return I2CByteWasAcknowledged(I2C1);
 fail:
     return false;
 }
 
-/** Generate STOP and wait (bounded) until the bus is idle again. */
-static void _i2c_stop(void)
+/** Receive one byte and ACK it (@p ack true) or NACK it (last byte). */
+static bool _i2c_receive(uint8_t *data, bool ack)
 {
-    I2CStop(I2C1);
-    WAIT_OR_FAIL(I2CBusIsIdle(I2C1));
+    WAIT_OR_FAIL((I2C1CON & I2C_CON_BUSY_MASK) == 0);
+    if (I2CReceiverEnable(I2C1, TRUE) != I2C_SUCCESS)
+        return false;
+    WAIT_OR_FAIL(I2CReceivedDataIsAvailable(I2C1));
+    *data = I2CGetByte(I2C1);
+    I2CAcknowledgeByte(I2C1, ack ? TRUE : FALSE);
+    WAIT_OR_FAIL(I2CAcknowledgeHasCompleted(I2C1));
+    return true;
+fail:
+    return false;
+}
+
+/**
+ * A read was aborted after the address was ACKed: the slave may still be
+ * driving SDA. Let a running byte finish, then NACK it so the slave
+ * releases the bus and the STOP can be generated. Otherwise the next
+ * transfers read back zeros.
+ */
+static void _i2c_abort_read(void)
+{
+    WAIT_OR_FAIL(!I2C1CONbits.RCEN);
+    if (I2CReceivedDataIsAvailable(I2C1))
+        (void)I2CGetByte(I2C1);
+    if (!I2C1CONbits.ACKEN) {
+        I2CAcknowledgeByte(I2C1, FALSE);
+        WAIT_OR_FAIL(I2CAcknowledgeHasCompleted(I2C1));
+    }
     return;
 fail:
-    /* Bus did not go idle; clear sticky error flags so the next
+    return;
+}
+
+/** Wait (bounded) for the module to go idle; false on timeout. */
+static bool _i2c_wait_idle(void)
+{
+    WAIT_OR_FAIL((I2C1CON & I2C_CON_BUSY_MASK) == 0);
+    return true;
+fail:
+    return false;
+}
+
+/** Generate STOP and wait (bounded) until it has completed. */
+static void _i2c_stop(void)
+{
+    (void)_i2c_wait_idle();     /* try the STOP even if still busy */
+    I2CStop(I2C1);
+    WAIT_OR_FAIL(!I2C1CONbits.PEN);
+    return;
+fail:
+    /* STOP did not complete; clear sticky error flags so the next
      * transaction gets a clean attempt. */
-    I2CClearStatus(I2C1, I2C_ARBITRATION_LOSS | I2C_TRANSMITTER_OVERFLOW |
-                         I2C_RECEIVER_OVERFLOW);
+    _i2c_clear_errors();
 }
 
 /* =========================================================================
@@ -151,31 +221,27 @@ uint8_t hal_i2c_request_from(uint8_t address, uint8_t count)
     _rx_index = 0;
     _rx_count = 0;
 
-    if (!_i2c_start())
-        goto fail;
+    if (!_i2c_start()) {
+        _i2c_stop();
+        return 0;
+    }
 
-    if (!_i2c_send((uint8_t)((address << 1) | 1))) /* address + R */
-        goto fail;
+    if (!_i2c_send((uint8_t)((address << 1) | 1))) { /* address + R */
+        _i2c_stop();
+        return 0;
+    }
 
     for (i = 0; i < count; i++) {
-        if (I2CReceiverEnable(I2C1, TRUE) != I2C_SUCCESS)
-            goto fail;
-        WAIT_OR_FAIL(I2CReceivedDataIsAvailable(I2C1));
-        _rx_buf[i] = I2CGetByte(I2C1);
-
         /* ACK every byte except the last, per I2C protocol */
-        I2CAcknowledgeByte(I2C1, (i < (uint8_t)(count - 1)) ? TRUE : FALSE);
-        WAIT_OR_FAIL(I2CAcknowledgeHasCompleted(I2C1));
-
+        if (!_i2c_receive(&_rx_buf[i], i < (uint8_t)(count - 1))) {
+            _i2c_abort_read();
+            break;
+        }
         _rx_count++;
     }
 
     _i2c_stop();
-    return _rx_count;
-
-fail:
-    _i2c_stop();
-    return _rx_count; /* bytes received before the failure (often 0) */
+    return _rx_count; /* < count means the read was cut short */
 }
 
 uint8_t hal_i2c_read(void)

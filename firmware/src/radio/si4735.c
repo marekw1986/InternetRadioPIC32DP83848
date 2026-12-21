@@ -30,6 +30,7 @@ static bool rdsEndGroupB = false;
 
 static int16_t deviceAddress = SI473X_ADDR_SEN_LOW;
 static bool    deviceResponding = true; /* result of the last waitToSend() */
+static bool    statusFresh      = false; /* last getStatus() got a full reply */
 
 /* Timing */
 static uint16_t  maxDelaySetFrequency = MAX_DELAY_AFTER_SET_FREQUENCY;
@@ -500,21 +501,38 @@ void si4735_getStatus(uint8_t INTACK, uint8_t CANCEL)
     status.arg.CANCEL    = CANCEL;
     status.arg.RESERVED2 = 0;
 
+    statusFresh = false;
+
     hal_i2c_begin_transmission((uint8_t)deviceAddress);
     hal_i2c_write(cmd);
     hal_i2c_write(status.raw);
-    hal_i2c_end_transmission();
+    if (hal_i2c_end_transmission() != 0) {
+        /* Command not delivered: a read now would return the reply to the
+         * previous command. Keep the old status. */
+        si4735_waitToSend();
+        return;
+    }
 
     for (int retry = 0; retry < MAX_ERR_RETRIES; retry++) {
+        si47x_response_status reply;
         if (!si4735_waitToSend()) break;
-        hal_i2c_request_from((uint8_t)deviceAddress, (uint8_t)limitResp);
+        /* Only accept a complete reply: a short read used to fill the
+         * missing bytes with 0xFF (READFREQ 0xFFFF = "655.35 MHz"). */
+        if (hal_i2c_request_from((uint8_t)deviceAddress, (uint8_t)limitResp)
+                != (uint8_t)limitResp)
+            continue;
         for (int i = 0; i < limitResp; i++)
-            currentStatus.raw[i] = hal_i2c_read();
-        if (!currentStatus.resp.ERR) break;
+            reply.raw[i] = hal_i2c_read();
+        for (int i = 0; i < limitResp; i++)
+            currentStatus.raw[i] = reply.raw[i];
+        statusFresh = !currentStatus.resp.ERR;
+        if (statusFresh) break;
     }
 
     si4735_waitToSend();
 }
+
+bool si4735_isStatusFresh(void) { return statusFresh; }
 
 void si4735_getStatusNoArgs(void) { si4735_getStatus(0, 1); }
 
@@ -528,6 +546,11 @@ bool    si4735_getBandLimit(void)                   { return (bool)currentStatus
 bool    si4735_getStatusValid(void)                 { return (bool)currentStatus.resp.VALID;  }
 uint8_t si4735_getReceivedSignalStrengthIndicator(void){ return currentStatus.resp.RSSI; }
 uint8_t si4735_getStatusSNR(void)                   { return currentStatus.resp.SNR;  }
+uint16_t si4735_getStatusFrequency(void)
+{
+    return (uint16_t)(((uint16_t)currentStatus.resp.READFREQH << 8)
+                      | currentStatus.resp.READFREQL);
+}
 uint8_t si4735_getStatusMULT(void)                  { return currentStatus.resp.MULT; }
 
 uint16_t si4735_getAntennaTuningCapacitor(void)
