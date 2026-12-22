@@ -499,11 +499,13 @@
         <itemPath>../src/lcd/main_list.h</itemPath>
         <itemPath>../src/lcd/scrollable_list.h</itemPath>
         <itemPath>../src/lcd/dir_list.h</itemPath>
+        <itemPath>../src/lcd/radio_screen.h</itemPath>
       </logicalFolder>
       <logicalFolder name="f2" displayName="radio" projectFiles="true">
         <itemPath>../src/radio/si4735.h</itemPath>
         <itemPath>../src/radio/si4735_hal.h</itemPath>
         <itemPath>../src/radio/si4735_test.h</itemPath>
+        <itemPath>../src/radio/rds.h</itemPath>
       </logicalFolder>
       <logicalFolder name="f3" displayName="third_party" projectFiles="true">
         <logicalFolder name="f1" displayName="wolfMQTT" projectFiles="true">
@@ -826,11 +828,13 @@
         <itemPath>../src/lcd/main_list.c</itemPath>
         <itemPath>../src/lcd/scrollable_list.c</itemPath>
         <itemPath>../src/lcd/dir_list.c</itemPath>
+        <itemPath>../src/lcd/radio_screen.c</itemPath>
       </logicalFolder>
       <logicalFolder name="f2" displayName="radio" projectFiles="true">
         <itemPath>../src/radio/si4735.c</itemPath>
         <itemPath>../src/radio/si4735_hal.c</itemPath>
         <itemPath>../src/radio/si4735_test.c</itemPath>
+        <itemPath>../src/radio/rds.c</itemPath>
       </logicalFolder>
       <logicalFolder name="f3" displayName="third_party" projectFiles="true">
         <logicalFolder name="f1" displayName="wolfMQTT" projectFiles="true">

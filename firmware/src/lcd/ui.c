@@ -16,7 +16,7 @@
 #include "../io/rotary.h"
 #include "../common.h"
 #include "../stream_list.h"
-#include "../radio/si4735.h"
+#include "radio_screen.h"
 #endif
 
 #define BACKLIGHT_DURATION 10000
@@ -39,6 +39,7 @@ static const char* scroll_begin;
 static const char* scroll_ptr;
 
 static void ui_draw_main_screen(void);
+static void ui_draw_volume(void);
 static void ui_handle_play_screen(void);
 static void ui_handle_backlight(void);
 static void ui_handle_updating_time(void);
@@ -70,6 +71,10 @@ void ui_init(void) {
 
 void ui_switch_state(ui_state_t new_state) {
     scroll_info = false;    // Reset scrolling after every change of state
+    // While the radio is on, its screen replaces the play screen
+    if (new_state == UI_HANDLE_PLAY_SCREEN && VS1053_isLineInActive()) {
+        new_state = UI_HANDLE_RADIO_SCREEN;
+    }
 	switch(new_state) {
 		case UI_HANDLE_PLAY_SCREEN:
         ui_state = new_state;
@@ -126,6 +131,18 @@ void ui_switch_state(ui_state_t new_state) {
 		break;
         
         case UI_HANDLE_RADIO_SCREEN:
+        ui_state = new_state;
+        scrollable_list_reset_back_stack();
+        scrollable_list_set_selected_item_id(1);
+        rotary_register_callback(ui_rotary_change_volume);
+        button_register_push_callback(&prev_btn, radio_screen_seek_prev);
+        button_register_push_callback(&next_btn, radio_screen_seek_next);
+        button_register_push_callback(&back_button, NULL);
+        button_register_push_callback(&rotary_button, NULL);
+        button_register_long_callback(&rotary_button, NULL);
+        lcd_cls();
+        radio_screen_draw();
+        ui_draw_volume();
         break;
 	}
 }
@@ -141,17 +158,21 @@ static void ui_draw_main_screen(void) {
     else {
         ui_update_state_info(state_description);
     }
+    ui_draw_volume();
+    ui_update_loop_flag(VS1053_getLoop());
+    ui_update_dir_flag(VS1053_getDirFlag());
+}
+
+static void ui_draw_volume(void) {
     lcd_locate(3, 0);
     lcd_str("Volume: ");
     ui_update_volume();
-    ui_update_loop_flag(VS1053_getLoop());
-    ui_update_dir_flag(VS1053_getDirFlag());
 }
 
 void ui_update_volume(void) {
     char supbuf[16];
     
-    if (ui_state != UI_HANDLE_PLAY_SCREEN) { return; }
+    if (ui_state != UI_HANDLE_PLAY_SCREEN && ui_state != UI_HANDLE_RADIO_SCREEN) { return; }
     uint8_t volume = VS1053_getVolume();
     snprintf(supbuf, sizeof(supbuf)-1, "%d%s", volume, (volume < 100) ? " " : "");
     lcd_locate(3, 8);
@@ -233,6 +254,8 @@ void ui_handle(void) {
 		break;
         
         case UI_HANDLE_RADIO_SCREEN:
+        radio_screen_handle();
+        ui_handle_updating_time();
         break;
 	}
     ui_handle_backlight();
@@ -310,7 +333,7 @@ void ui_handle_updating_time(void) {
     time_t rawtime = time(NULL);
     struct tm* current_time = localtime(&rawtime);
     
-    if (ui_state != UI_HANDLE_PLAY_SCREEN) { return; }
+    if (ui_state != UI_HANDLE_PLAY_SCREEN && ui_state != UI_HANDLE_RADIO_SCREEN) { return; }
     if (current_time->tm_sec != last_second) {
         last_second = current_time->tm_sec;
         char supbuf[32];
@@ -330,7 +353,7 @@ static void ui_rotary_change_volume(int8_t new_vol) {
 }
 
 static void ui_button_switch_state(void) {
-    if (ui_state == UI_HANDLE_PLAY_SCREEN) {
+    if (ui_state == UI_HANDLE_PLAY_SCREEN || ui_state == UI_HANDLE_RADIO_SCREEN) {
         ui_switch_state(UI_HANDLE_MAIN_LIST);
     }
     else {
