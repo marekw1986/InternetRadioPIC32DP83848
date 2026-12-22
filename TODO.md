@@ -19,8 +19,8 @@ Internet radio based on PIC32
 	- [x] Implement basic funcionality
 - [ ] Add RF tuner funcionality
 	- [x] Design RF board
-	- [ ] Port driver for si4735 chip
-	- [ ] Write code responsible for controlling VS1053 line input
+	- [x] Port driver for si4735 chip
+	- [x] Write code responsible for controlling VS1053 line input
 	- [ ] Add RF tuner support to LCD UI
 	- [ ] Add RF tuner support to Web UI
 - [ ] Add Home Assistant MQTT integration.
