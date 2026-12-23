@@ -268,6 +268,11 @@ void VS1053_handle(void) {
                         // in case of reconnect
                         get_uri_from_stream_id(current_stream_ind, &uri);
                         http_release_parser();
+                        #ifdef USE_LCD_UI
+                        // Title may have been changed by icy-name header
+                        ui_clear_content_info();
+                        ui_update_content_info(mediainfo_title_get());
+                        #endif
                         timer = millis();
                         StreamState = STREAM_HTTP_FILL_BUFFER;     //STREAM_HTTP_GET_DATA
                         VS1053_startPlaying();
@@ -310,7 +315,8 @@ void VS1053_handle(void) {
                 taskYIELD();
             }
             
-            if (get_remaining_space_in_ringbuffer() <= 128) {
+            // The loop above stops when there is no space for another full read
+            if (get_remaining_space_in_ringbuffer() <= sizeof(data)) {
                 SYS_CONSOLE_PRINT("Buffer filled\r\n");
                 timer = millis();
                 StreamState = STREAM_HTTP_GET_DATA;

@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <stdint.h>
+#include <ctype.h>
 
 #include "http_header_parser.h"
 #include "vs1053/mediainfo.h"
@@ -10,13 +11,17 @@ static char* working_buffer = NULL;
 static uint16_t http_code = 0;
 static http_err_t error_code = HTTP_ERR_UNKNOWN;
 
-static void analyze_line(char* line, uint16_t len, uri_t* uri);
-static void analyze_icy_param(const char* param);
+static bool skip_line = false;     //Rest of a line longer than the buffer is ignored
+
+static void analyze_line(char* line, uri_t* uri);
+static void analyze_icy_name(char* value);
+static http_res_t parse_line(uri_t* uri);
 static http_res_t http_finalize_parsing(uri_t* uri);
 
 bool http_prepare_parser(void) {
-    if (working_buffer) { return false; }
+    http_release_parser();  //Previous connection may have been lost before the end of headers
     http_code = 0;
+    skip_line = false;
     error_code = HTTP_ERR_UNKNOWN;
     working_buffer = (char*)pvPortMalloc(WORKING_BUFFER_SIZE*sizeof(char));
     if (working_buffer == NULL) {
@@ -66,103 +71,108 @@ static http_res_t http_finalize_parsing(uri_t* uri) {
     return HTTP_HEADER_ERROR;
 }
 
-static void analyze_line(char* line, uint16_t len, uri_t* uri) {
-    char* tok;
-    tok = strstr(line, ": ");
-    if (tok == NULL) { return; }    //Delimiter not found
-    tok[0] = '\0';
-    tok[1] = '\0';
-    tok += 2;
-    if (strncmp(line, "Location", strlen(line)) == 0) {
-        parse_url(tok, strlen(tok), uri);
+//Header names are case insensitive (there is no strcasecmp in XC32)
+static bool is_header(const char* line, const char* name) {
+    while (*line && tolower((unsigned char)*line) == tolower((unsigned char)*name)) {
+        line++;
+        name++;
     }
-    else if (strncmp(line, "icy-", 4) == 0) {
-        const char* icy_param = line+5;
-        analyze_icy_param(icy_param);
+    return (*line == '\0') && (*name == '\0');
+}
+
+static void analyze_line(char* line, uri_t* uri) {
+    char* value = strchr(line, ':');
+    if (value == NULL) { return; }    //Delimiter not found
+    *value = '\0';
+    value++;
+    while (*value == ' ' || *value == '\t') { value++; }    //Space after colon is optional
+    if (is_header(line, "Location")) {
+        parse_url(value, strlen(value), uri);
+    }
+    else if (is_header(line, "icy-name")) {
+        analyze_icy_name(value);
     }
 }
 
-static void analyze_icy_param(const char* param_name) {
-    char* param = strchr(param_name, ':');
-    if (param == NULL) {
-        return;
+static void analyze_icy_name(char* value) {
+    if (*value == '\0') { return; }    //Keep the name from the stream list
+    for (char* c = value; *c; c++) {
+        //The title is put into JSON by web UI
+        if (*c == '"') { *c = '\''; }
+        else if (*c == '\\') { *c = '/'; }
+        else if ((unsigned char)*c < 0x20) { *c = ' '; }
     }
-    *param = '\0';
-    param++;
-    if (strncmp(param_name, "name", strlen(param_name)) == 0) {
-        mediainfo_title_set(param);
+    mediainfo_title_set(value);
+}
+
+//Parses single, null terminated line stored in working_buffer
+static http_res_t parse_line(uri_t* uri) {
+    if (working_buffer[0] == '\0') {
+        return http_finalize_parsing(uri);
     }
-    else if (strncmp(param_name, "br", strlen(param_name)) == 0) {
-        
+    if (http_code != 0) {
+        //First line already parsed, parsing next lines
+        analyze_line(working_buffer, uri);
+        return HTTP_HEADER_IN_PROGRESS;
     }
-    else if (strncmp(param_name, "sr", strlen(param_name)) == 0) {
-        
+    //First line is not parsed
+    if ( (strncmp(working_buffer, "HTTP/", 5) == 0) || (strncmp(working_buffer, "ICY", 3) == 0) ) {
+        char* tok = strchr(working_buffer, ' ');
+        if (tok != NULL) { http_code = atoi(tok+1); }
+        if (http_code == 0) {
+            error_code = HTTP_ERR_PARSING_CODE;
+            return HTTP_HEADER_ERROR;
+        }
+        //Now we begin parsing parameters, so clean uri
+        memset(uri, 0x00, sizeof(uri_t));
     }
+    return HTTP_HEADER_IN_PROGRESS;
 }
 
 http_res_t http_parse_headers(char* str, size_t len, uri_t* uri) {
-	char* tok;
-    char* next_line;
-	
     if (working_buffer == NULL) {
         error_code = HTTP_ERR_ALOC;
         return HTTP_HEADER_ERROR;
     }
-	if (str == NULL) {
+    if (str == NULL) {
         error_code = HTTP_ERR_STR_NULL;
         return HTTP_HEADER_ERROR;
     }
     
-    size_t used = strlen(working_buffer);
-	size_t remain = WORKING_BUFFER_SIZE - used - 1;
-	if (remain < len) len = remain;
-	memcpy(working_buffer + used, str, len);
-	working_buffer[used + len] = '\0';
-    
-    tok = strstr(working_buffer, "\r\n");
-    if (!tok) {
-        //There is no complete line. Return to continue later.
-        return HTTP_HEADER_IN_PROGRESS;
-    }
-    if (tok > working_buffer+WORKING_BUFFER_SIZE) {
-        error_code = HTTP_ERR_BUF_OVERFLOW;
-        return HTTP_HEADER_ERROR;
-    }
-    tok[0] = '\0';
-    tok[1] = '\0';
-    next_line = tok + 2;
-    //printf("Current line: %s\r\n", working_buffer);
-    
-    if (strlen(working_buffer) == 0) {
-        return http_finalize_parsing(uri);
-    }
-	
-	if (http_code == 0) {
-        //First line is not parsed
-        if ( (strncmp(working_buffer, "HTTP/", 5) == 0) || (strncmp(str, "ICY", 3) == 0) ) {
-            tok = strchr(working_buffer, ' ');
-            if (tok == NULL) {
-                error_code = HTTP_ERR_PARSING_CODE;
-                return HTTP_HEADER_ERROR;
+    while (len > 0) {
+        //Append as much as fits, the rest is added in the next iteration
+        size_t used = strlen(working_buffer);
+        size_t chunk = WORKING_BUFFER_SIZE - used - 1;
+        if (chunk > len) { chunk = len; }
+        memcpy(working_buffer + used, str, chunk);
+        working_buffer[used + chunk] = '\0';
+        str += chunk;
+        len -= chunk;
+        
+        //Received data may contain many lines, so parse all complete ones
+        char* line_end;
+        while ( (line_end = strstr(working_buffer, "\r\n")) != NULL ) {
+            *line_end = '\0';
+            if (skip_line) {
+                skip_line = false;
             }
-            tok++;
-            http_code = atoi(tok);
-            if (http_code == 0) {
-                error_code = HTTP_ERR_PARSING_CODE;
-                return HTTP_HEADER_ERROR;
+            else {
+                http_res_t result = parse_line(uri);
+                if (result != HTTP_HEADER_IN_PROGRESS) { return result; }
             }
-            //Now we begin parsing parameters, so clean uri
-            memset(uri, 0x00, sizeof(uri_t));
+            //Source and destination overlap, so memmove is necessary
+            char* next_line = line_end + 2;
+            memmove(working_buffer, next_line, strlen(next_line) + 1);
         }
-    }
-    else {
-        //First line already parsed, parsing next lines
-        analyze_line(working_buffer, WORKING_BUFFER_SIZE, uri);
-    }
-    
-    strncpy(working_buffer, next_line, WORKING_BUFFER_SIZE);    
-    if (memcmp(working_buffer, "\r\n", 2) == 0) {
-        return http_finalize_parsing(uri);
+        
+        used = strlen(working_buffer);
+        if (used == WORKING_BUFFER_SIZE - 1) {
+            //Line doesn't fit in the buffer. Ignore it, but keep the last
+            //character, as it may be the first half of \r\n
+            skip_line = true;
+            working_buffer[0] = working_buffer[used - 1];
+            working_buffer[1] = '\0';
+        }
     }
     
     return HTTP_HEADER_IN_PROGRESS;
@@ -251,11 +261,11 @@ uint8_t parse_url (const char* url, size_t len, uri_t* uri) {
 		}
 	}
     
-    if (serverlen > (sizeof(uri->server))) { return 0; }
+    if (serverlen >= sizeof(uri->server)) { return 0; }
 	memcpy(uri->server, serverbegin, serverlen);
     uri->server[serverlen] = '\0';
 	filelen = strlen(rest);
-    if (filelen > (sizeof(uri->file))) { return 0; }
+    if (filelen >= sizeof(uri->file)) { return 0; }
 	memcpy(uri->file, rest, filelen);
     uri->file[filelen] = '\0';
 	return 1;
