@@ -89,7 +89,17 @@ static char token[9];
 typedef struct {
     SYS_FS_HANDLE dir;
     SYS_FS_HANDLE file;
+    uint8_t skipped;        // directory entries skipped since the last pause
+    uint16_t pauses;        // pauses made while printing current variable
+    bool paused;            // listing is waiting to be resumed
 } listing_handles_t;
+
+// Directories are read in the TCP/IP task. Entries that are not printed don't
+// fill the TX buffer, so nothing else would let the network run in the meantime.
+#define LISTING_SKIPPED_PER_PAUSE   16
+// HTTP server drops a variable after TCPIP_HTTP_NET_DYNVAR_PROCESS_RETRIES
+// retries and every pause counts as one. Above this limit don't pause any more.
+#define LISTING_MAX_PAUSES          (TCPIP_HTTP_NET_DYNVAR_PROCESS_RETRIES / 2)
 
 static listing_handles_t listingHandles[TCPIP_HTTP_NET_MAX_CONNECTIONS];
 
@@ -619,6 +629,9 @@ void TCPIP_HTTP_NET_DynAcknowledge(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const 
 }
 
 static void close_listing_handles(listing_handles_t* handles) {
+    handles->skipped = 0;
+    handles->pauses = 0;
+    handles->paused = false;
     if (handles->dir != SYS_FS_HANDLE_INVALID) {
         SYS_FS_DirClose(handles->dir);
         handles->dir = SYS_FS_HANDLE_INVALID;
@@ -629,10 +642,31 @@ static void close_listing_handles(listing_handles_t* handles) {
     }
 }
 
+// To be returned when a directory entry is not printed. From time to time makes
+// the HTTP server give up the TCP/IP task and call again later. It does so only
+// if callback position is 0, so resume_listing() has to restore it.
+static TCPIP_HTTP_DYN_PRINT_RES skip_listing_entry(TCPIP_HTTP_NET_CONN_HANDLE connHandle, listing_handles_t* handles) {
+    if (++handles->skipped < LISTING_SKIPPED_PER_PAUSE) return TCPIP_HTTP_DYN_PRINT_RES_DONE;
+    handles->skipped = 0;
+    if (handles->pauses >= LISTING_MAX_PAUSES) return TCPIP_HTTP_DYN_PRINT_RES_DONE;
+    handles->pauses++;
+    handles->paused = true;
+    TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x00);
+    return TCPIP_HTTP_DYN_PRINT_RES_AGAIN;
+}
+
+static void resume_listing(TCPIP_HTTP_NET_CONN_HANDLE connHandle, listing_handles_t* handles) {
+    if (handles->paused) {
+        handles->paused = false;
+        TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x01);
+    }
+}
+
 void TCPIP_HTTP_NET_EventReport(TCPIP_HTTP_NET_CONN_HANDLE connHandle, TCPIP_HTTP_NET_EVENT_TYPE evType, const void* evInfo, const struct _tag_TCPIP_HTTP_NET_USER_CALLBACK* pCBack) {
     const char *evMsg = (const char *)evInfo;
 
     switch (evType) {
+        case TCPIP_HTTP_NET_EVENT_FILE_OPEN:    // new request
         case TCPIP_HTTP_NET_EVENT_NONE:     // connection closed after an error with no specific close event set
         case TCPIP_HTTP_NET_EVENT_CLOSE_DONE:
         case TCPIP_HTTP_NET_EVENT_CLOSE_TIMEOUT:
@@ -747,7 +781,7 @@ void HTTP_APP_Initialize(void)
 TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dhcpyes(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
     TCPIP_NET_HANDLE hNet;
     hNet = TCPIP_HTTP_NET_ConnectionNetHandle(connHandle);
-    if (TCPIP_DNS_IsEnabled(hNet)) {
+    if (TCPIP_DHCP_IsEnabled(hNet)) {
         TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "checked", false);
     }
     return TCPIP_HTTP_DYN_PRINT_RES_DONE;
@@ -756,7 +790,7 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dhcpyes(TCPIP_HTTP_NET_CONN_HANDLE con
 TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dhcpno(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
     TCPIP_NET_HANDLE hNet;
     hNet = TCPIP_HTTP_NET_ConnectionNetHandle(connHandle);
-    if (!TCPIP_DNS_IsEnabled(hNet)) {
+    if (!TCPIP_DHCP_IsEnabled(hNet)) {
         TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "checked", false);
     }
     return TCPIP_HTTP_DYN_PRINT_RES_DONE;
@@ -765,7 +799,7 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dhcpno(TCPIP_HTTP_NET_CONN_HANDLE conn
 TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_ipdisp(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
     TCPIP_NET_HANDLE hNet;
     hNet = TCPIP_HTTP_NET_ConnectionNetHandle(connHandle);
-    if (TCPIP_DNS_IsEnabled(hNet)) {
+    if (TCPIP_DHCP_IsEnabled(hNet)) {
         TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "none", false);
     }
     else {
@@ -948,6 +982,7 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dirs(TCPIP_HTTP_NET_CONN_HANDLE connHa
         case DIR_MODE_PRINT_STREAMS:
             break;
         case DIR_MODE_PRINT_FS:
+            resume_listing(connHandle, handles);
             if (TCPIP_HTTP_NET_ConnectionCallbackPosGet(connHandle) == 0) {
                 char* parent = (char*)httpDataBuff+4;
                 if (strlen(parent) == 0) return TCPIP_HTTP_DYN_PRINT_RES_DONE;
@@ -985,6 +1020,9 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dirs(TCPIP_HTTP_NET_CONN_HANDLE connHa
                     }
                     TCPIP_HTTP_NET_DynamicWriteString(vDcpt, pDynBuffer->data, true);
                     *firstOne = 0;
+                }
+                else {
+                    return skip_listing_entry(connHandle, handles);
                 }
             }
             else {
@@ -1055,6 +1093,7 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connH
             }
             break;
         case DIR_MODE_PRINT_FS:;
+            resume_listing(connHandle, handles);
             if (TCPIP_HTTP_NET_ConnectionCallbackPosGet(connHandle) == 0) {
                 char* parent = (char*)httpDataBuff+4;
                 if (strlen(parent) == 0) return TCPIP_HTTP_DYN_PRINT_RES_DONE;
@@ -1093,6 +1132,9 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connH
                     }
                     TCPIP_HTTP_NET_DynamicWriteString(vDcpt, pDynBuffer->data, true);
                     *firstOne = 0;
+                }
+                else {
+                    return skip_listing_entry(connHandle, handles);
                 }
             }
             else {
