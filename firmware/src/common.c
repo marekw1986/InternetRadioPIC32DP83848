@@ -103,3 +103,30 @@ uint8_t is_audio_file (char* name) {
     return (strstr(name, ".mp3") || strstr(name, ".aac") || strstr(name, ".flac") ||strstr(name, ".wma") || strstr(name, ".mid"));
  }
 
+/*
+ * Task-safe wrappers for the C library heap. They use the same lock as
+ * pvPortMalloc()/vPortFree() from heap_3.c (scheduler suspended), so the TCP/IP
+ * stack, HTTP server, FatFS and FreeRTOS never modify the heap concurrently.
+ * Unlike pvPortMalloc(), failed allocation just returns NULL and doesn't call
+ * vApplicationMallocFailedHook() - the TCP/IP stack handles it on its own.
+ * Must not be called from an ISR.
+ */
+void* safe_malloc(size_t size) {
+    vTaskSuspendAll();
+    void* ptr = malloc(size);
+    (void)xTaskResumeAll();
+    return ptr;
+}
+
+void* safe_calloc(size_t nmemb, size_t size) {
+    vTaskSuspendAll();
+    void* ptr = calloc(nmemb, size);
+    (void)xTaskResumeAll();
+    return ptr;
+}
+
+void safe_free(void* ptr) {
+    vTaskSuspendAll();
+    free(ptr);
+    (void)xTaskResumeAll();
+}

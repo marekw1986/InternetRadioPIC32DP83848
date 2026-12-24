@@ -1146,7 +1146,12 @@ const char* VS1053_get_state_description(void) {
 static void get_uri_from_stream_id(uint16_t id, uri_t* uri) {
     char working_buffer[512];
     char* url = get_station_url_from_file(id, working_buffer, sizeof(working_buffer), NULL, 0);
-    parse_url(url, strlen(url), uri);
+    if (url == NULL || !parse_url(url, strlen(url), uri)) {
+        // List not available (e.g. USB drive removed) or wrong entry. Current stream
+        // may go on, but with empty uri reconnecting ends in STREAM_HOME.
+        SYS_CONSOLE_PRINT("Can't restore uri of stream %u\r\n", id);
+        memset(uri, 0x00, sizeof(uri_t));
+    }
 }
 
 /*

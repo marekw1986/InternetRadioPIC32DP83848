@@ -81,8 +81,19 @@ enum {DIR_MODE_PRINT_FS, DIR_MODE_PRINT_ROOT, DIR_MODE_PRINT_STREAMS};
 enum {DIR_UNKNOWN, DIR_OK, DIR_INVALID_TOKEN};
 
 static char token[9];
-static SYS_FS_HANDLE dirHandle = SYS_FS_HANDLE_INVALID;
-static SYS_FS_HANDLE fileHandle = SYS_FS_HANDLE_INVALID;
+
+// Handles used while printing directory/stream listings. Every HTTP connection
+// has its own pair, so clients don't block each other, and handles abandoned by
+// a client that disconnected in the middle of a listing can be closed.
+// Accessed from the TCP/IP task only (after HTTP_APP_Initialize()).
+typedef struct {
+    SYS_FS_HANDLE dir;
+    SYS_FS_HANDLE file;
+} listing_handles_t;
+
+static listing_handles_t listingHandles[TCPIP_HTTP_NET_MAX_CONNECTIONS];
+
+static void close_listing_handles(listing_handles_t* handles);
 
 // table with the processed dynamic variables in this demo
 static HTTP_APP_DYNVAR_ENTRY HTTP_APP_DynVarTbl[] = 
@@ -594,8 +605,32 @@ void TCPIP_HTTP_NET_DynAcknowledge(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const 
     pDynBuffer->busy = 0;
 }
 
+static void close_listing_handles(listing_handles_t* handles) {
+    if (handles->dir != SYS_FS_HANDLE_INVALID) {
+        SYS_FS_DirClose(handles->dir);
+        handles->dir = SYS_FS_HANDLE_INVALID;
+    }
+    if (handles->file != SYS_FS_HANDLE_INVALID) {
+        SYS_FS_FileClose(handles->file);
+        handles->file = SYS_FS_HANDLE_INVALID;
+    }
+}
+
 void TCPIP_HTTP_NET_EventReport(TCPIP_HTTP_NET_CONN_HANDLE connHandle, TCPIP_HTTP_NET_EVENT_TYPE evType, const void* evInfo, const struct _tag_TCPIP_HTTP_NET_USER_CALLBACK* pCBack) {
     const char *evMsg = (const char *)evInfo;
+
+    switch (evType) {
+        case TCPIP_HTTP_NET_EVENT_NONE:     // connection closed after an error with no specific close event set
+        case TCPIP_HTTP_NET_EVENT_CLOSE_DONE:
+        case TCPIP_HTTP_NET_EVENT_CLOSE_TIMEOUT:
+        case TCPIP_HTTP_NET_EVENT_CLOSE_POST_ERROR:
+        case TCPIP_HTTP_NET_EVENT_CLOSE_REMOTE:
+            // Listing may have been interrupted before it reached its end
+            close_listing_handles(&listingHandles[TCPIP_HTTP_NET_ConnectionIndexGet(connHandle)]);
+            break;
+        default:
+            break;
+    }
 
     if(evType < 0)
     {   // display errors only
@@ -651,6 +686,28 @@ void HTTP_APP_Initialize(void)
     {
         httpDynVarBuffers[ix].busy = 0;
         httpDynVarBuffers[ix].bufferSize = HTTP_APP_DYNVAR_BUFFER_SIZE;
+    }
+
+    for(ix = 0; ix < TCPIP_HTTP_NET_MAX_CONNECTIONS; ++ix)
+    {
+        listingHandles[ix].dir = SYS_FS_HANDLE_INVALID;
+        listingHandles[ix].file = SYS_FS_HANDLE_INVALID;
+
+        // Detect clients that vanished without closing the connection (e.g. a phone
+        // that left Wi-Fi range), so they don't occupy one of the few HTTP sockets.
+        // Unlike TCPIP_HTTP_NET_CONNECTION_TIMEOUT it also works for connections
+        // that never sent any request.
+        TCP_OPTION_KEEP_ALIVE_DATA keepAlive =
+        {
+            .keepAliveEnable = true,
+            .keepAliveTmo = HTTP_APP_KEEP_ALIVE_TMO,
+            .keepAliveUnackLim = HTTP_APP_KEEP_ALIVE_LIMIT,
+        };
+        TCPIP_HTTP_NET_CONN_HANDLE connHandle = TCPIP_HTTP_NET_ConnectionHandleGet(ix);
+        if(connHandle == 0 || !NET_PRES_SocketOptionsSet(TCPIP_HTTP_NET_ConnectionSocketGet(connHandle), TCP_OPTION_KEEP_ALIVE, &keepAlive))
+        {
+            SYS_CONSOLE_PRINT("APP: Failed to enable keep-alive on HTTP connection %d\r\n", ix);
+        }
     }
 
     TCPIP_HTTP_NET_USER_CALLBACK appHttpCBack =
@@ -870,6 +927,7 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_parent(TCPIP_HTTP_NET_CONN_HANDLE conn
 TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dirs(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
     uint8_t* httpDataBuff  = TCPIP_HTTP_NET_ConnectionDataBufferGet(connHandle);
     uint8_t* firstOne = (uint8_t*)&httpDataBuff[2];
+    listing_handles_t* handles = &listingHandles[TCPIP_HTTP_NET_ConnectionIndexGet(connHandle)];
     switch (httpDataBuff[1]) {    
         case DIR_MODE_PRINT_ROOT:
             TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "\"1:\", \"2:\", \"streams\"", false);
@@ -880,11 +938,10 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dirs(TCPIP_HTTP_NET_CONN_HANDLE connHa
             if (TCPIP_HTTP_NET_ConnectionCallbackPosGet(connHandle) == 0) {
                 char* parent = (char*)httpDataBuff+4;
                 if (strlen(parent) == 0) return TCPIP_HTTP_DYN_PRINT_RES_DONE;
-                if (dirHandle != SYS_FS_HANDLE_INVALID) {
-                    return TCPIP_HTTP_DYN_PRINT_RES_AGAIN;
-                }    
-                dirHandle = SYS_FS_DirOpen(parent);
-                if (dirHandle == SYS_FS_HANDLE_INVALID) {
+                // Listing starts from the beginning, drop leftovers of the previous one
+                close_listing_handles(handles);
+                handles->dir = SYS_FS_DirOpen(parent);
+                if (handles->dir == SYS_FS_HANDLE_INVALID) {
                     SYS_CONSOLE_PRINT("Can't open dir!\r\n");
                     return TCPIP_HTTP_DYN_PRINT_RES_DONE;
                 }
@@ -895,10 +952,10 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dirs(TCPIP_HTTP_NET_CONN_HANDLE connHa
             SYS_FS_FSTAT stat;
             stat.lfname = NULL;
             stat.lfsize = 0;
-            if (SYS_FS_DirRead(dirHandle, &stat) == SYS_FS_RES_FAILURE) {
+            if (SYS_FS_DirRead(handles->dir, &stat) == SYS_FS_RES_FAILURE) {
                 SYS_CONSOLE_PRINT("Can't read dir\r\n");
-                SYS_FS_DirClose(dirHandle);
-                dirHandle = SYS_FS_HANDLE_INVALID;
+                SYS_FS_DirClose(handles->dir);
+                handles->dir = SYS_FS_HANDLE_INVALID;
                 TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x00);
                 return TCPIP_HTTP_DYN_PRINT_RES_DONE;
             }
@@ -918,8 +975,8 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dirs(TCPIP_HTTP_NET_CONN_HANDLE connHa
                 }
             }
             else {
-                SYS_FS_DirClose(dirHandle);
-                dirHandle = SYS_FS_HANDLE_INVALID;
+                SYS_FS_DirClose(handles->dir);
+                handles->dir = SYS_FS_HANDLE_INVALID;
                 TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x00);
                 return TCPIP_HTTP_DYN_PRINT_RES_DONE;
             }            
@@ -934,27 +991,27 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dirs(TCPIP_HTTP_NET_CONN_HANDLE connHa
 TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
     uint8_t* httpDataBuff = TCPIP_HTTP_NET_ConnectionDataBufferGet(connHandle);
     uint8_t* firstOne = (uint8_t*)&httpDataBuff[2];
+    listing_handles_t* handles = &listingHandles[TCPIP_HTTP_NET_ConnectionIndexGet(connHandle)];
     switch (httpDataBuff[1]) { 
         case DIR_MODE_PRINT_ROOT:
             break;
         case DIR_MODE_PRINT_STREAMS:;
             if (TCPIP_HTTP_NET_ConnectionCallbackPosGet(connHandle) == 0) {
-                if (fileHandle != SYS_FS_HANDLE_INVALID) {
-                    return TCPIP_HTTP_DYN_PRINT_RES_AGAIN;
-                }
-                fileHandle = SYS_FS_FileOpen(STREAM_LIST_PATH, SYS_FS_FILE_OPEN_READ);
-                if (fileHandle == SYS_FS_HANDLE_INVALID) {
+                // Listing starts from the beginning, drop leftovers of the previous one
+                close_listing_handles(handles);
+                handles->file = SYS_FS_FileOpen(STREAM_LIST_PATH, SYS_FS_FILE_OPEN_READ);
+                if (handles->file == SYS_FS_HANDLE_INVALID) {
                     SYS_CONSOLE_PRINT("Can't open radio.txt file!\r\n");
                     return TCPIP_HTTP_DYN_PRINT_RES_DONE;                    
                 }
-//                SYS_CONSOLE_PRINT("radio.txt file opened, handle: %lu\r\n", fileHandle);
+//                SYS_CONSOLE_PRINT("radio.txt file opened, handle: %lu\r\n", handles->file);
                 *firstOne = 1;
                 TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x01);
             }
             char line[512];
             // Save current file position
-            int32_t current_file_pos = SYS_FS_FileTell(fileHandle);
-            if (SYS_FS_FileStringGet(fileHandle, line, sizeof(line)-1) == SYS_FS_RES_SUCCESS) {
+            int32_t current_file_pos = SYS_FS_FileTell(handles->file);
+            if (SYS_FS_FileStringGet(handles->file, line, sizeof(line)-1) == SYS_FS_RES_SUCCESS) {
                 if (line[strlen(line)-1] == '\n') {
                     line[strlen(line)-1] = '\0';
                 }
@@ -967,7 +1024,7 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connH
                         // failed to get a buffer; retry
                         // Restore old position to try again
                         if (current_file_pos >= 0) {
-                            SYS_FS_FileSeek(fileHandle, current_file_pos, SYS_FS_SEEK_SET);
+                            SYS_FS_FileSeek(handles->file, current_file_pos, SYS_FS_SEEK_SET);
                         }
                         return TCPIP_HTTP_DYN_PRINT_RES_AGAIN;
                     }
@@ -978,8 +1035,8 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connH
                 TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, id+1);
             }
             else {
-                SYS_FS_FileClose(fileHandle);
-                fileHandle = SYS_FS_HANDLE_INVALID;
+                SYS_FS_FileClose(handles->file);
+                handles->file = SYS_FS_HANDLE_INVALID;
                 TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x00);
                 return TCPIP_HTTP_DYN_PRINT_RES_DONE;
             }
@@ -988,15 +1045,14 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connH
             if (TCPIP_HTTP_NET_ConnectionCallbackPosGet(connHandle) == 0) {
                 char* parent = (char*)httpDataBuff+4;
                 if (strlen(parent) == 0) return TCPIP_HTTP_DYN_PRINT_RES_DONE;
-                if (dirHandle != SYS_FS_HANDLE_INVALID) {
-                    return TCPIP_HTTP_DYN_PRINT_RES_AGAIN;
-                }
-                dirHandle = SYS_FS_DirOpen(parent);
-                if (dirHandle == SYS_FS_HANDLE_INVALID) {
+                // Listing starts from the beginning, drop leftovers of the previous one
+                close_listing_handles(handles);
+                handles->dir = SYS_FS_DirOpen(parent);
+                if (handles->dir == SYS_FS_HANDLE_INVALID) {
                     SYS_CONSOLE_PRINT("Can't open dir!\r\n");
                     return TCPIP_HTTP_DYN_PRINT_RES_DONE;
                 }
-//                SYS_CONSOLE_PRINT("Dir opened, handle: %lu\r\n", dirHandle);
+//                SYS_CONSOLE_PRINT("Dir opened, handle: %lu\r\n", handles->dir);
                 *firstOne = 1;
                 TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x01);
                 return TCPIP_HTTP_DYN_PRINT_RES_DONE;
@@ -1004,10 +1060,10 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connH
             SYS_FS_FSTAT stat;
             stat.lfname = NULL;
             stat.lfsize = 0;
-            if (SYS_FS_DirRead(dirHandle, &stat) == SYS_FS_RES_FAILURE) {
+            if (SYS_FS_DirRead(handles->dir, &stat) == SYS_FS_RES_FAILURE) {
                 SYS_CONSOLE_PRINT("Can't read dir\r\n");
-                SYS_FS_DirClose(dirHandle);
-                dirHandle = SYS_FS_HANDLE_INVALID;
+                SYS_FS_DirClose(handles->dir);
+                handles->dir = SYS_FS_HANDLE_INVALID;
                 TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x00);
                 return TCPIP_HTTP_DYN_PRINT_RES_DONE;
             }
@@ -1027,8 +1083,8 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connH
                 }
             }
             else {
-                SYS_FS_DirClose(dirHandle);
-                dirHandle = SYS_FS_HANDLE_INVALID;
+                SYS_FS_DirClose(handles->dir);
+                handles->dir = SYS_FS_HANDLE_INVALID;
                 TCPIP_HTTP_NET_ConnectionCallbackPosSet(connHandle, 0x00);
                 return TCPIP_HTTP_DYN_PRINT_RES_DONE;
             }

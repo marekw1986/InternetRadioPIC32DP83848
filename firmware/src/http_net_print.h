@@ -166,6 +166,11 @@ typedef struct
 // size of an allocated dynamic variable call back buffer
 #define HTTP_APP_DYNVAR_BUFFER_SIZE     512
 
+// TCP keep-alive for HTTP connections: probe interval in ms and
+// number of unanswered probes after which the connection is dropped
+#define HTTP_APP_KEEP_ALIVE_TMO         5000
+#define HTTP_APP_KEEP_ALIVE_LIMIT       3
+
 //An entry for the dynamic variables which is used during the dynamic variable processing
 typedef struct HTTP_APP_DYNVAR_BUFFER
 {

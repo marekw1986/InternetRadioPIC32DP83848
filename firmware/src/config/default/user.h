@@ -19,6 +19,8 @@
 #ifndef USER_H
 #define USER_H
 
+#include <stddef.h>
+
 // DOM-IGNORE-BEGIN
 #ifdef __cplusplus  // Provide C++ Compatibility
 
@@ -35,6 +37,13 @@ extern "C" {
 
 #define USE_LCD_UI
 #define STREAM_LIST_PATH "/mnt/myDrive1/radio.txt"
+
+// Task-safe malloc/calloc/free (see common.c). configuration.h must use them for
+// TCPIP_HTTP_NET_MALLOC_FUNC/FREE_FUNC and TCPIP_STACK_MALLOC/CALLOC/FREE_FUNC:
+// the C library heap has no locking of its own and is shared by all tasks.
+void* safe_malloc(size_t size);
+void* safe_calloc(size_t nmemb, size_t size);
+void safe_free(void* ptr);
 
 //DOM-IGNORE-BEGIN
 #ifdef __cplusplus
