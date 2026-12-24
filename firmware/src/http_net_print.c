@@ -76,7 +76,7 @@ static bool is_local_url_valid(const char* url);
 const char* get_altname_if_available(SYS_FS_FSTAT* stat);
 
 enum {CFGCHANGE_UNKNOWN, CFGCHANGE_INVALID_TOKEN, CFGCHANGE_INVALID_DHCP, CFGCHANGE_INVALID_IP, CFGCHANGE_INVALID_MAC, CFGCHANGE_INVALID_NETMASK, CFGCHANGE_INVALID_GW, CFGCHANGE_INVALID_DNS1, CFGCHANGE_INVALID_DNS2, CFGCHANGE_INVALID_NTP, CFGCHANGE_INVALID_TIMEZONE, CFGCHANGE_OK};
-enum {PLAY_UNKNOWN, PLAY_OK, PLAY_INVALID_TOKEN, PLAY_INVALID_URL, PLAY_INVALID_SRC};
+enum {PLAY_UNKNOWN, PLAY_OK, PLAY_INVALID_TOKEN, PLAY_INVALID_URL, PLAY_INVALID_SRC, PLAY_BUSY};
 enum {DIR_MODE_PRINT_FS, DIR_MODE_PRINT_ROOT, DIR_MODE_PRINT_STREAMS};
 enum {DIR_UNKNOWN, DIR_OK, DIR_INVALID_TOKEN};
 
@@ -369,24 +369,32 @@ TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostPlay(TCPIP_HTTP_NET_CONN_H
     uint8_t *httpDataBuff;
     uint16_t httpBuffSize;    
     uint8_t smPost;
-    static varname_t varname = NAME_UNKNOWN;
-    static playsrc_t playsrc = PLAY_SRC_INVALID;
-    static char newtoken[9];
-    static char newurl[1024];
-    static uint8_t newVol = 0;
-    static int8_t newLoop = -1;
+    // Request is parsed in many calls, interleaved with requests from other
+    // connections, so every connection needs its own set of parameters.
+    // A value never exceeds the connection data buffer.
+    typedef struct {
+        varname_t varname;
+        playsrc_t playsrc;
+        char newtoken[9];
+        char newurl[TCPIP_HTTP_NET_MAX_DATA_LEN];
+        uint8_t newVol;
+        int8_t newLoop;
+    } play_request_t;
+    static play_request_t requests[TCPIP_HTTP_NET_MAX_CONNECTIONS];
+    play_request_t* req = &requests[TCPIP_HTTP_NET_ConnectionIndexGet(connHandle)];
+    bool accepted = true;
     
     httpDataBuff = TCPIP_HTTP_NET_ConnectionDataBufferGet(connHandle);
     httpBuffSize = TCPIP_HTTP_NET_ConnectionDataBufferSizeGet(connHandle);
     smPost = TCPIP_HTTP_NET_ConnectionPostSmGet(connHandle);
     switch (smPost) {
         case SM_INIT:
-            varname = NAME_UNKNOWN;
-            playsrc = PLAY_SRC_INVALID;
-            newVol = 0;
-            newLoop = -1;
-            memset(newtoken, 0x00, sizeof(newtoken));
-            memset(newurl, 0x00, sizeof(newurl));
+            req->varname = NAME_UNKNOWN;
+            req->playsrc = PLAY_SRC_INVALID;
+            req->newVol = 0;
+            req->newLoop = -1;
+            memset(req->newtoken, 0x00, sizeof(req->newtoken));
+            memset(req->newurl, 0x00, sizeof(req->newurl));
             TCPIP_HTTP_NET_ConnectionPostSmSet(connHandle, SM_READ_NAME);
             //no break here
         case SM_READ_NAME:
@@ -400,22 +408,22 @@ TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostPlay(TCPIP_HTTP_NET_CONN_H
                 return TCPIP_HTTP_NET_IO_RES_NEED_DATA;
             }
             if (strncmp((const char*)httpDataBuff, "token", 6) == 0) {
-                varname = NAME_TOKEN;
+                req->varname = NAME_TOKEN;
             }
             else if (strncmp((const char*)httpDataBuff, "src", 4) == 0) {
-                varname = NAME_SRC;
+                req->varname = NAME_SRC;
             }
             else if (strncmp((const char*)httpDataBuff, "url", 4) == 0) {
-                varname = NAME_URL;
+                req->varname = NAME_URL;
             }
             else if (strncmp((const char*)httpDataBuff, "vol", 4) == 0) {
-                varname = NAME_VOL;
+                req->varname = NAME_VOL;
             }
             else if (strncmp((const char*)httpDataBuff, "loop", 4) == 0) {
-                varname = NAME_LOOP;
+                req->varname = NAME_LOOP;
             }            
             else {
-                varname = NAME_UNKNOWN;
+                req->varname = NAME_UNKNOWN;
             }
             TCPIP_HTTP_NET_ConnectionPostSmSet(connHandle, SM_READ_VALUE);         
             break;
@@ -423,96 +431,101 @@ TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostPlay(TCPIP_HTTP_NET_CONN_H
             if(TCPIP_HTTP_NET_ConnectionPostValueRead(connHandle, httpDataBuff, httpBuffSize) == TCPIP_HTTP_NET_READ_INCOMPLETE) {
                 return TCPIP_HTTP_NET_IO_RES_NEED_DATA;
             }
-            switch (varname) {
+            switch (req->varname) {
                 case NAME_TOKEN:
                     SYS_CONSOLE_PRINT("POSTPlay token, value: %s\r\n", (char *)httpDataBuff);
-                    strncpy(newtoken, (const char*)httpDataBuff, sizeof(newtoken)-1);
+                    strncpy(req->newtoken, (const char*)httpDataBuff, sizeof(req->newtoken)-1);
                     break;
                 case NAME_SRC:
                     SYS_CONSOLE_PRINT("POSTPlay src, value: %s\r\n", (char *)httpDataBuff);
-                    if (strncmp((const char*)httpDataBuff, "stream", 7) == 0) { playsrc = PLAY_SRC_STREAM; }
-                    else if (strncmp((const char*)httpDataBuff, "file", 5) == 0) { playsrc = PLAY_SRC_FILE; }
-                    else if (strncmp((const char*)httpDataBuff, "dir", 5) == 0) { playsrc = PLAY_SRC_DIR; }
-                    else if (strncmp((const char*)httpDataBuff, "id", 5) == 0) { playsrc = PLAY_SRC_ID; }
-                    else { playsrc = PLAY_SRC_INVALID; }
+                    if (strncmp((const char*)httpDataBuff, "stream", 7) == 0) { req->playsrc = PLAY_SRC_STREAM; }
+                    else if (strncmp((const char*)httpDataBuff, "file", 5) == 0) { req->playsrc = PLAY_SRC_FILE; }
+                    else if (strncmp((const char*)httpDataBuff, "dir", 5) == 0) { req->playsrc = PLAY_SRC_DIR; }
+                    else if (strncmp((const char*)httpDataBuff, "id", 5) == 0) { req->playsrc = PLAY_SRC_ID; }
+                    else { req->playsrc = PLAY_SRC_INVALID; }
                     break;
                 case NAME_URL:
                     SYS_CONSOLE_PRINT("POSTPlay url, value: %s\r\n", (char *)httpDataBuff);
-                    strncpy(newurl, (const char*)httpDataBuff, sizeof(newurl)-1);
+                    strncpy(req->newurl, (const char*)httpDataBuff, sizeof(req->newurl)-1);
                     break;
                 case NAME_VOL:
                     SYS_CONSOLE_PRINT("POSTPlay vol, value: %s\r\n", (char *)httpDataBuff);
-                    newVol = strtol((char *)httpDataBuff, NULL, 10);
+                    req->newVol = strtol((char *)httpDataBuff, NULL, 10);
                     break;
                 case NAME_LOOP:
                     SYS_CONSOLE_PRINT("POSTPlay loop, value: %s\r\n", (char *)httpDataBuff);
-                    if (strncmp((char*)httpDataBuff, "true", 5) == 0) { newLoop = 1; }
-                    else if (strncmp((char*)httpDataBuff, "false", 6) == 0) { newLoop = 0; }
-                    else { newLoop = -1; }
+                    if (strncmp((char*)httpDataBuff, "true", 5) == 0) { req->newLoop = 1; }
+                    else if (strncmp((char*)httpDataBuff, "false", 6) == 0) { req->newLoop = 0; }
+                    else { req->newLoop = -1; }
                     break;
                 default:
                     SYS_CONSOLE_PRINT("POSTPlay unknown parameter, value: %s\r\n", (char *)httpDataBuff);
                     break;
             }
             TCPIP_HTTP_NET_ConnectionPostSmSet(connHandle, SM_READ_NAME);
-            varname = NAME_UNKNOWN;
+            req->varname = NAME_UNKNOWN;
             break;
         case SM_DONE:
-            //SYS_CONSOLE_PRINT("This is the end. Token is %s. Playsrc: %d, newurl: %s\r\n", (strncmp(token, newtoken, sizeof(token)) == 0) ? "valid" : "invalid", playsrc, newurl);
-            if (strncmp(token, newtoken, sizeof(token)) != 0) {
+            //SYS_CONSOLE_PRINT("This is the end. Token is %s. Playsrc: %d, newurl: %s\r\n", (strncmp(token, req->newtoken, sizeof(token)) == 0) ? "valid" : "invalid", req->playsrc, req->newurl);
+            if (strncmp(token, req->newtoken, sizeof(token)) != 0) {
                 httpDataBuff[0] = PLAY_INVALID_TOKEN;
                 SYS_CONSOLE_PRINT("POSTPlay: invalid token\r\n");
                 return TCPIP_HTTP_NET_IO_RES_DONE;
             }
             SYS_CONSOLE_PRINT("POSTPlay: token ok\r\n");
-            if (newVol) {
-                VS1053_send_cmd_thread_safe(VS_MSG_SET_VOL, (uint32_t)newVol);
+            httpDataBuff[0] = PLAY_OK;
+            if (req->newVol) {
+                accepted &= VS1053_send_cmd_thread_safe(VS_MSG_SET_VOL, (uint32_t)req->newVol);
             }
-            if (newLoop >= 0) {
-                VS1053_send_cmd_thread_safe(VS_MSG_LOOP, newLoop);
+            if (req->newLoop >= 0) {
+                accepted &= VS1053_send_cmd_thread_safe(VS_MSG_LOOP, req->newLoop);
             }
-            if (strlen(newurl)) {
-                if (strncmp(newurl, "stop", 5) == 0) {
+            if (strlen(req->newurl)) {
+                if (strncmp(req->newurl, "stop", 5) == 0) {
                     SYS_CONSOLE_PRINT("POSTPlay: stop\r\n");
-                    VS1053_send_cmd_thread_safe(VS_MSG_STOP, 0);
+                    accepted &= VS1053_send_cmd_thread_safe(VS_MSG_STOP, 0);
                 }
-                else if (strncmp(newurl, "next", 5) == 0) {
+                else if (strncmp(req->newurl, "next", 5) == 0) {
                     SYS_CONSOLE_PRINT("POSTPlay: playing next song/stream\r\n");
-                     VS1053_send_cmd_thread_safe(VS_MSG_NEXT, 0);
+                     accepted &= VS1053_send_cmd_thread_safe(VS_MSG_NEXT, 0);
                 }
-                else if (strncmp(newurl, "prev", 5) == 0) {
+                else if (strncmp(req->newurl, "prev", 5) == 0) {
                     SYS_CONSOLE_PRINT("POSTPlay: playing prev song/stream\r\n");
-                    VS1053_send_cmd_thread_safe(VS_MSG_PREV, 0);
+                    accepted &= VS1053_send_cmd_thread_safe(VS_MSG_PREV, 0);
                 }
                 else {
-                    switch(playsrc) {
+                    switch(req->playsrc) {
                         case PLAY_SRC_FILE:
-                            if (!is_local_url_valid(newurl)) {
+                            if (!is_local_url_valid(req->newurl)) {
                                 httpDataBuff[0] = PLAY_INVALID_URL;
                                 break;
                             }
-                            SYS_CONSOLE_PRINT("POSTPlay: playing file %s\r\n", newurl);
-                            VS1053_send_cmd_thread_safe(VS_MSG_PLAY_FILE, (uint32_t)newurl);
+                            SYS_CONSOLE_PRINT("POSTPlay: playing file %s\r\n", req->newurl);
+                            accepted &= VS1053_send_path_cmd_thread_safe(VS_MSG_PLAY_FILE, req->newurl);
                             break;
                         case PLAY_SRC_DIR:
-                            if (!is_local_url_valid(newurl)) {
+                            if (!is_local_url_valid(req->newurl)) {
                                 httpDataBuff[0] = PLAY_INVALID_URL;
                                 break;
                             }                            
-                            SYS_CONSOLE_PRINT("POSTPlay: playing dir %s\r\n", newurl);
-                            VS1053_send_cmd_thread_safe(VS_MSG_PLAY_DIR, (uint32_t)newurl);
+                            SYS_CONSOLE_PRINT("POSTPlay: playing dir %s\r\n", req->newurl);
+                            accepted &= VS1053_send_path_cmd_thread_safe(VS_MSG_PLAY_DIR, req->newurl);
                             break;
                         case PLAY_SRC_ID:;
-                            uint16_t streamid = strtol(newurl, NULL, 10);
+                            uint16_t streamid = strtol(req->newurl, NULL, 10);
                             SYS_CONSOLE_PRINT("POSTPlay: playing stream by id %d\r\n", streamid);
-                            VS1053_send_cmd_thread_safe(VS_MSG_PLAY_STREAM_BY_ID, streamid);
+                            accepted &= VS1053_send_cmd_thread_safe(VS_MSG_PLAY_STREAM_BY_ID, streamid);
                             break;
                         default:
+                            SYS_CONSOLE_PRINT("POSTPlay: invalid src\r\n");
+                            httpDataBuff[0] = PLAY_INVALID_SRC;
                             break;
                     }
                 }
             }
-            httpDataBuff[0] = PLAY_OK;
+            if (!accepted) {
+                httpDataBuff[0] = PLAY_BUSY;
+            }
             return TCPIP_HTTP_NET_IO_RES_DONE;
             break;
         default:
@@ -1107,6 +1120,12 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_playStatus(TCPIP_HTTP_NET_CONN_HANDLE 
             break;
         case PLAY_INVALID_URL:
             TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "invalid_url", false);
+            break;
+        case PLAY_INVALID_SRC:
+            TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "invalid_src", false);
+            break;
+        case PLAY_BUSY:
+            TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "busy", false);
             break;
         default:
             TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "unknown_error", false);

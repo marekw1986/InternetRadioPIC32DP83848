@@ -39,7 +39,10 @@ enum {VS_MSG_NEXT, VS_MSG_PREV, VS_MSG_STOP, VS_MSG_PLAY_FILE, VS_MSG_PLAY_DIR, 
 typedef struct {
 	uint16_t cmd;
     uint16_t reserved;
-	uint32_t param;
+	union {
+		uint32_t param;
+		char* path;     // VS_MSG_PLAY_FILE, VS_MSG_PLAY_DIR: allocated copy, freed by the receiver
+	};
 } vs1053cmd_t;
 
 typedef struct {
@@ -76,7 +79,8 @@ bool VS1053_getDirFlag();
 StreamState_t VS1053_getStreamState(void);
 void VS1053_activate_spectrum_analyzer(void);
 void VS1053_read_spectrum_analyzer(void);
-void VS1053_send_cmd_thread_safe(uint8_t cmd, uint32_t param);
+bool VS1053_send_cmd_thread_safe(uint8_t cmd, uint32_t param);
+bool VS1053_send_path_cmd_thread_safe(uint8_t cmd, const char* path);
 const char* VS1053_get_state_description(void);
 void VS1053B_apply_patch(void);
 void VS1053_startLineInPassthrough(void);

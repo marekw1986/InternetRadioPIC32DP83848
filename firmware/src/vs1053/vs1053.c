@@ -35,6 +35,7 @@
 #endif
 
 #define RECONNECT_LIMIT 3
+#define CMD_QUEUE_TIMEOUT_MS 10
 
 QueueHandle_t vsQueueHandle;
 
@@ -550,17 +551,17 @@ void VS1053_handle(void) {
                     VS1053_fullStop();
                     VS1053_play_http_stream_by_id(rcv.param);
                     break;
-                case VS_MSG_PLAY_FILE:;
-                    char* file = (char*)rcv.param;
-                    SYS_CONSOLE_PRINT("Playing file %s\r\n", file);
+                case VS_MSG_PLAY_FILE:
+                    SYS_CONSOLE_PRINT("Playing file %s\r\n", rcv.path);
                     VS1053_fullStop();
-                    VS1053_play_file(file);
+                    VS1053_play_file(rcv.path);
+                    safe_free(rcv.path);
                     break;
-                case VS_MSG_PLAY_DIR:;
-                    char* dir = (char*)rcv.param;
-                    SYS_CONSOLE_PRINT("Playing direcotry %s\r\n", dir);
+                case VS_MSG_PLAY_DIR:
+                    SYS_CONSOLE_PRINT("Playing direcotry %s\r\n", rcv.path);
                     VS1053_fullStop();
-                    VS1053_play_dir(dir);                
+                    VS1053_play_dir(rcv.path);
+                    safe_free(rcv.path);
                     break;
                 case VS_MSG_SET_VOL:
                     if ( (rcv.param >= 1) && (rcv.param <= 100) ) {
@@ -1021,9 +1022,13 @@ static char* get_path_of_next_audio_file_in_currently_played_dir(void) {
 void VS1053_stop(void) {
     /* Leaving line-in mode: put the chip back into decode mode */
     if (line_in_active) { VS1053_stopLineInPassthrough(); }
-    //Can be stopped only if it is actually playing
+    //Every state except STREAM_HOME can be stopped, also when connecting or waiting to reconnect
     switch (StreamState) {
         case STREAM_HTTP_BEGIN:
+        case STREAM_HTTP_NAME_RESOLVE:
+        case STREAM_HTTP_OBTAIN_SOCKET:
+        case STREAM_HTTP_CLOSE:
+        case STREAM_HTTP_RECONNECT_WAIT:
         case STREAM_HTTP_SOCKET_OBTAINED:
         case STREAM_HTTP_SEND_REQUEST:
         case STREAM_HTTP_PROCESS_HEADER:
@@ -1110,13 +1115,42 @@ StreamState_t VS1053_getStreamState(void) {
     return StreamState;
 }
 
-void VS1053_send_cmd_thread_safe(uint8_t cmd, uint32_t param) {
-	vs1053cmd_t command;
-	command.cmd = cmd;
-	command.param = param;
-	if (xQueueSend(vsQueueHandle, (void*)&command, portMAX_DELAY)) {
-		SYS_CONSOLE_PRINT("Sending thread safe command to VS1053: %d\r\n", command.cmd);
+/*
+ * Commands are sent from the TCP/IP task, so waiting for a free slot must be
+ * short: blocking here stops the whole network stack.
+ * Return false if the queue is full and the command was not accepted.
+ */
+static bool VS1053_queue_cmd(const vs1053cmd_t* command) {
+	if (xQueueSend(vsQueueHandle, (const void*)command, pdMS_TO_TICKS(CMD_QUEUE_TIMEOUT_MS)) != pdTRUE) {
+		SYS_CONSOLE_PRINT("VS1053 command queue full, command %d rejected\r\n", command->cmd);
+		return false;
 	}
+	SYS_CONSOLE_PRINT("Sending thread safe command to VS1053: %d\r\n", command->cmd);
+	return true;
+}
+
+/* For commands with numeric parameter or without any */
+bool VS1053_send_cmd_thread_safe(uint8_t cmd, uint32_t param) {
+	vs1053cmd_t command = { .cmd = cmd };
+	command.param = param;
+	return VS1053_queue_cmd(&command);
+}
+
+/* For VS_MSG_PLAY_FILE and VS_MSG_PLAY_DIR. Path is copied, caller may reuse its buffer. */
+bool VS1053_send_path_cmd_thread_safe(uint8_t cmd, const char* path) {
+	vs1053cmd_t command = { .cmd = cmd };
+	size_t size = strlen(path) + 1;
+	command.path = (char*)safe_malloc(size);
+	if (command.path == NULL) {
+		SYS_CONSOLE_PRINT("No memory for path, command %d rejected\r\n", cmd);
+		return false;
+	}
+	memcpy(command.path, path, size);
+	if (!VS1053_queue_cmd(&command)) {
+		safe_free(command.path);
+		return false;
+	}
+	return true;
 }
 
 const char* VS1053_get_state_description(void) {

@@ -170,8 +170,12 @@ function fileAction() {
 
 function playBtnAction() {
 	var select = document.getElementById('files');
+	if (select.selectedIndex < 0) return;
 	var option = select[select.selectedIndex];
 	var type = option.dataset.type;
+	if (type === "stream") {
+		type = "id";	// value of a stream option is its id
+	}
 	play(option.value, type);
 }
 
@@ -197,6 +201,9 @@ function sendToPlayCgi(params) {
             if (http_request.responseText.startsWith("invalid_token")) {
                 alert("Nieprawidłowy token operacji. Spróbuj ponownie załadować stronę.");
             }
+			else if (http_request.responseText.startsWith("busy")) {
+				alert("Radio jest zajęte. Spróbuj ponownie za chwilę.");
+			}
 			else if (!http_request.responseText.startsWith("ok")){
 				alert("Wystąpił nieznany błąd.");					
 			}
