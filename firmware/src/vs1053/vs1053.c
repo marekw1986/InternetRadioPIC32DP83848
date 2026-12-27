@@ -27,10 +27,12 @@
 #include "mediainfo.h"
 #include "ringbuffer.h"
 #include "http_header_parser.h"
+#include "announcement.h"
 #include "../common.h"
 #include "../stream_list.h"
 #ifdef USE_LCD_UI
 #include "../lcd/ui.h"
+#include "../lcd/radio_screen.h"
 #include "peripheral/gpio/plib_gpio.h"
 #endif
 
@@ -54,6 +56,19 @@ static bool line_in_active = false;     /* VS1053 in PCM record/monitor mode */
 
 static StreamState_t StreamState = STREAM_HOME;
 static uint8_t consecutiveReadErrors = 0;
+
+/* Playback interrupted by an announcement. An opened file stays opened, a
+   stream is closed and played again from the list. */
+typedef enum {RESUME_NOTHING = 0, RESUME_STREAM, RESUME_FILE, RESUME_RADIO} resume_t;
+static bool interrupted = false;
+static resume_t resume_what = RESUME_NOTHING;
+static uint16_t resume_stream_id;
+static uint16_t resume_frequency;               /* 0: seek the first station */
+static int32_t resume_position;
+static bool file_can_be_resumed = false;        /* decoder can start in the middle of the current file */
+static uint8_t announcement_volume = 0;         /* 0: don't change */
+static char* next_announcement = NULL;          /* waits for the end of the current one */
+static uint8_t next_announcement_volume = 0;
     
 typedef enum {
     DO_NOT_RECONNECT = 0,
@@ -70,6 +85,11 @@ static void VS1053_handle_end_of_file (void);
 static void get_uri_from_stream_id(uint16_t id, uri_t* uri);
 static char* get_path_of_next_audio_file_in_currently_played_dir(void);
 static uint16_t count_audio_files_in_dir(const char* path);
+static void VS1053_handle_player(void);
+static void handle_announcement(void);
+static void announce(char* url, uint8_t volume);
+static uint8_t VS1053_volume_to_att(uint8_t vol);
+static void cancel_announcement(void);
 
 void VS1053_init(void) {
     VS1053_low_level_init();
@@ -82,7 +102,7 @@ void VS1053_init(void) {
     }
 }
 
-void VS1053_handle(void) {   
+static void VS1053_handle_player(void) {
 	static uint32_t	timer;
     static IP_MULTI_ADDRESS ServerAddress;
     
@@ -532,7 +552,15 @@ void VS1053_handle(void) {
             break;
         }
 	}
-    
+}
+
+void VS1053_handle(void) {
+    handle_announcement();
+    /* Sending a request starts the header parser, which may be in use */
+    if (!interrupted && !(StreamState == STREAM_HTTP_SEND_REQUEST && announcement_uses_parser())) {
+        VS1053_handle_player();
+    }
+
     {
         vs1053cmd_t rcv;
         if (xQueueReceive(vsQueueHandle, &rcv, 5) == pdTRUE) {
@@ -572,11 +600,152 @@ void VS1053_handle(void) {
                     if (rcv.param) { VS1053_setLoop(true); }
                     else { VS1053_setLoop(false); }
                     break;
+                case VS_MSG_ANNOUNCE:
+                    announce(rcv.path, (uint8_t)rcv.volume);
+                    break;
                 default:
                     break;
             }
         }    
     }
+}
+
+/*
+ * Announcements
+ *
+ * The file is fetched while the current playback goes on. It is interrupted
+ * when the first audio data arrive, so a server that doesn't work can't do it.
+ */
+
+/* Takes over the url, which must be allocated */
+static void announce(char* url, uint8_t volume) {
+    if (next_announcement != NULL) {
+        SYS_CONSOLE_PRINT("Announcement: %s skipped, there is a newer one\r\n", next_announcement);
+        safe_free(next_announcement);
+    }
+    next_announcement = url;
+    next_announcement_volume = volume;
+}
+
+static bool is_file_state(StreamState_t state) {
+    return state == STREAM_FILE_FILL_BUFFER || state == STREAM_FILE_GET_DATA || state == STREAM_FILE_PLAY_REST;
+}
+
+static void set_vol_register(uint8_t vol) {
+    uint8_t att = VS1053_volume_to_att(vol);
+    VS1053_write_register(SCI_VOL, ((uint16_t)att << 8) | att);
+}
+
+static void interrupt_playback(void) {
+    if (line_in_active) {
+        resume_what = RESUME_RADIO;
+        #ifdef USE_LCD_UI
+        resume_frequency = radio_screen_get_frequency();
+        #endif
+        VS1053_stopLineInPassthrough();
+    }
+    else if (is_file_state(StreamState)) {
+        resume_what = RESUME_FILE;
+        resume_position = 0;
+        if (file_can_be_resumed) {
+            /* What is in the ring buffer hasn't been played yet */
+            int32_t position = SYS_FS_FileTell(fsrc) - get_num_of_bytes_in_ringbuffer();
+            if (position > 0) { resume_position = position; }
+        }
+        VS1053_stopPlaying();
+    }
+    else if (StreamState != STREAM_HOME) {
+        resume_what = RESUME_STREAM;
+        resume_stream_id = (uint16_t)current_stream_ind;
+        VS1053_stop();
+    }
+    else {
+        resume_what = RESUME_NOTHING;
+        ringbuffer_clear();
+    }
+    interrupted = true;
+    #ifdef USE_LCD_UI
+    ui_update_state_info(VS1053_get_state_description());
+    #endif
+}
+
+static void resume_file(void) {
+    ringbuffer_clear();
+    if (SYS_FS_FileSeek(fsrc, resume_position, SYS_FS_SEEK_SET) == -1) {
+        SYS_CONSOLE_PRINT("Can't go back to the interrupted file\r\n");
+        VS1053_stop();
+        return;
+    }
+    consecutiveReadErrors = 0;
+    StreamState = STREAM_FILE_FILL_BUFFER;
+}
+
+static void resume_playback(void) {
+    resume_t what = resume_what;
+    interrupted = false;
+    resume_what = RESUME_NOTHING;
+    set_vol_register(last_volume);
+    #ifdef USE_LCD_UI
+    ui_clear_state_info();
+    #endif
+    switch (what) {
+        case RESUME_FILE:
+            resume_file();
+            break;
+        case RESUME_STREAM:
+            VS1053_play_http_stream_by_id(resume_stream_id);
+            break;
+        case RESUME_RADIO:
+            #ifdef USE_LCD_UI
+            if (resume_frequency == 0 || !radio_screen_remote_tune(resume_frequency)) { radio_screen_start(); }
+            #endif
+            break;
+        default:
+            break;
+    }
+}
+
+/* The user has chosen something else, so forget the interrupted stream or radio.
+   A file is still opened: caller may stop it or leave it playing. An announcement
+   that hasn't interrupted anything yet isn't affected. */
+static void cancel_announcement(void) {
+    if (!interrupted) { return; }
+    announcement_abort();
+    safe_free(next_announcement);
+    next_announcement = NULL;
+    VS1053_stopPlaying();
+    if (resume_what != RESUME_FILE) { resume_what = RESUME_NOTHING; }
+    resume_playback();
+}
+
+static void handle_announcement(void) {
+    if (announcement_is_active()) {
+        if (announcement_handle() == ANNOUNCEMENT_READY) {
+            if (!interrupted) { interrupt_playback(); }
+            set_vol_register((announcement_volume != 0) ? announcement_volume : last_volume);
+            announcement_play();
+        }
+    }
+    else if (next_announcement != NULL) {
+        /* If the previous one has just finished, playback is not resumed in the meantime */
+        char* url = next_announcement;
+        next_announcement = NULL;
+        announcement_volume = next_announcement_volume;
+        SYS_CONSOLE_PRINT("Announcement: %s\r\n", url);
+        announcement_start(url);
+        safe_free(url);
+    }
+    else if (interrupted) {
+        resume_playback();
+    }
+}
+
+bool VS1053_isAnnouncing(void) {
+    return interrupted;
+}
+
+bool VS1053_isRadioInterrupted(void) {
+    return interrupted && resume_what == RESUME_RADIO;
 }
 
 /* Volume 1..100 -> attenuation in 0.5 dB steps (SCI_VOL channel byte). */
@@ -641,6 +810,7 @@ void VS1053_playChunk(const uint8_t* data, size_t len) {
 }
 
 void VS1053_play_next(void) {
+    cancel_announcement();
     switch (StreamState) {
         case STREAM_FILE_FILL_BUFFER:
         case STREAM_FILE_GET_DATA:
@@ -660,6 +830,7 @@ void VS1053_play_next(void) {
 }
 
 void VS1053_play_prev(void) {
+    cancel_announcement();
     switch (StreamState) {
         case STREAM_FILE_FILL_BUFFER:
         case STREAM_FILE_GET_DATA:
@@ -853,6 +1024,15 @@ void VS1053_play_file (char* url) {
         return;
     }
     
+    // MP3 and AAC frames can be found in the middle of a file, other formats need the header
+    const char* extension = strrchr(url, '.');
+    char ext_lower[5] = "";
+    if (extension != NULL && strlen(extension) < sizeof(ext_lower)) {
+        strcpy(ext_lower, extension);
+        to_lower(ext_lower);
+    }
+    file_can_be_resumed = (strcmp(ext_lower, ".mp3") == 0) || (strcmp(ext_lower, ".aac") == 0);
+
     //Read ID3
     {
         char id3[128];
@@ -1068,6 +1248,7 @@ void VS1053_stop(void) {
 }
 
 void VS1053_fullStop(void) {
+    cancel_announcement();
     dir_count = 0;
     dir_index = 0;
     VS1053_stop();
@@ -1116,6 +1297,7 @@ StreamState_t VS1053_getStreamState(void) {
 }
 
 uint16_t VS1053_getCurrentStreamId(void) {
+    if (interrupted && resume_what == RESUME_STREAM) { return resume_stream_id; }
     switch (StreamState) {
         case STREAM_HOME:
         case STREAM_FILE_FILL_BUFFER:
@@ -1148,24 +1330,34 @@ bool VS1053_send_cmd_thread_safe(uint8_t cmd, uint32_t param) {
 	return VS1053_queue_cmd(&command);
 }
 
-/* For VS_MSG_PLAY_FILE and VS_MSG_PLAY_DIR. Path is copied, caller may reuse its buffer. */
-bool VS1053_send_path_cmd_thread_safe(uint8_t cmd, const char* path) {
-	vs1053cmd_t command = { .cmd = cmd };
+static bool send_allocated_path(vs1053cmd_t* command, const char* path) {
 	size_t size = strlen(path) + 1;
-	command.path = (char*)safe_malloc(size);
-	if (command.path == NULL) {
-		SYS_CONSOLE_PRINT("No memory for path, command %d rejected\r\n", cmd);
+	command->path = (char*)safe_malloc(size);
+	if (command->path == NULL) {
+		SYS_CONSOLE_PRINT("No memory for path, command %d rejected\r\n", command->cmd);
 		return false;
 	}
-	memcpy(command.path, path, size);
-	if (!VS1053_queue_cmd(&command)) {
-		safe_free(command.path);
+	memcpy(command->path, path, size);
+	if (!VS1053_queue_cmd(command)) {
+		safe_free(command->path);
 		return false;
 	}
 	return true;
 }
 
+/* For VS_MSG_PLAY_FILE and VS_MSG_PLAY_DIR. Path is copied, caller may reuse its buffer. */
+bool VS1053_send_path_cmd_thread_safe(uint8_t cmd, const char* path) {
+	vs1053cmd_t command = { .cmd = cmd };
+	return send_allocated_path(&command, path);
+}
+
+bool VS1053_send_announcement_thread_safe(const char* url, uint8_t volume) {
+	vs1053cmd_t command = { .cmd = VS_MSG_ANNOUNCE, .volume = volume };
+	return send_allocated_path(&command, url);
+}
+
 const char* VS1053_get_state_description(void) {
+    if (interrupted) { return "Announcement"; }
     if (line_in_active) { return "FM radio"; }
     switch(StreamState) {
 //        case STREAM_HTTP_NAME_RESOLVE:

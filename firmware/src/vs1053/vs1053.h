@@ -34,14 +34,14 @@ typedef enum {
     STREAM_HTTP_RECONNECT_WAIT        
 } StreamState_t;
 
-enum {VS_MSG_NEXT, VS_MSG_PREV, VS_MSG_STOP, VS_MSG_PLAY_FILE, VS_MSG_PLAY_DIR, VS_MSG_PLAY_STREAM_BY_ID, VS_MSG_SET_VOL, VS_MSG_LOOP};
+enum {VS_MSG_NEXT, VS_MSG_PREV, VS_MSG_STOP, VS_MSG_PLAY_FILE, VS_MSG_PLAY_DIR, VS_MSG_PLAY_STREAM_BY_ID, VS_MSG_SET_VOL, VS_MSG_LOOP, VS_MSG_ANNOUNCE};
 
 typedef struct {
 	uint16_t cmd;
-    uint16_t reserved;
+    uint16_t volume;    // VS_MSG_ANNOUNCE only
 	union {
 		uint32_t param;
-		char* path;     // VS_MSG_PLAY_FILE, VS_MSG_PLAY_DIR: allocated copy, freed by the receiver
+		char* path;     // VS_MSG_PLAY_FILE, VS_MSG_PLAY_DIR, VS_MSG_ANNOUNCE: allocated copy, freed by the receiver
 	};
 } vs1053cmd_t;
 
@@ -82,6 +82,11 @@ void VS1053_activate_spectrum_analyzer(void);
 void VS1053_read_spectrum_analyzer(void);
 bool VS1053_send_cmd_thread_safe(uint8_t cmd, uint32_t param);
 bool VS1053_send_path_cmd_thread_safe(uint8_t cmd, const char* path);
+/* Interrupt the current playback, play an audio file from http:// address once and
+   go back. Volume 1..100, 0 means the current one. */
+bool VS1053_send_announcement_thread_safe(const char* url, uint8_t volume);
+bool VS1053_isAnnouncing(void);     // playback is interrupted by an announcement
+bool VS1053_isRadioInterrupted(void);   // FM radio will be back after the announcement
 const char* VS1053_get_state_description(void);
 void VS1053B_apply_patch(void);
 void VS1053_startLineInPassthrough(void);

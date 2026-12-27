@@ -10,6 +10,8 @@
  *   etherplayer/<id>/cmd/station name from radio.txt
  *   etherplayer/<id>/cmd/fm      "ON", "OFF", "up", "down" (seek)
  *   etherplayer/<id>/cmd/freq    "87.5".."108.0" (MHz)
+ *   etherplayer/<id>/cmd/announce  http:// address of an audio file, optionally
+ *                                preceded by volume: "80 http://..."
  *   homeassistant/<component>/<id>/<object>/config   discovery, retained
  *
  * Everything is sent with QoS 0. There is always only one packet being sent,
@@ -40,9 +42,10 @@
 // Longer packets are sent in parts. Payload must fit the player state with all
 // texts at their maximum length and every character escaped.
 #define MQTT_HA_TX_BUF_SIZE         768
-#define MQTT_HA_RX_BUF_SIZE         256
+#define MQTT_HA_RX_BUF_SIZE         384
 #define MQTT_HA_PAYLOAD_SIZE        640
 #define MQTT_HA_TOPIC_SIZE          80
+#define MQTT_HA_VALUE_SIZE          (4 + 255 + 1)   // announcement: volume and address
 // List of stations is allocated only while it is being sent
 #define MQTT_HA_STATIONS_MAX_SIZE   4096
 #define MQTT_HA_ESCAPED_NAME_SIZE   (2 * STREAM_NAME_LEN + 1)
@@ -68,7 +71,7 @@ typedef enum {
 
 // Subscribed one by one: with a wildcard anyone could send a topic longer than
 // RX buffer, and wolfMQTT can only disconnect then
-static const char* const commands[] = {"player", "volume", "loop", "station", "fm", "freq"};
+static const char* const commands[] = {"player", "volume", "loop", "station", "fm", "freq", "announce"};
 #define COMMANDS_NO     (sizeof(commands)/sizeof(commands[0]))
 
 typedef struct {
@@ -110,7 +113,7 @@ typedef struct {
     // command received, but not executed yet
     bool command_pending;
     char command[16];
-    char value[STREAM_NAME_LEN+1];
+    char value[MQTT_HA_VALUE_SIZE];
     byte tx_buf[MQTT_HA_TX_BUF_SIZE];
     byte rx_buf[MQTT_HA_RX_BUF_SIZE];
 } mqtt_ha_t;
@@ -142,6 +145,7 @@ static const mqtt_ha_entity_t entities[] = {
     {"button", "fm_down", "\"name\":\"FM seek down\",\"ic\":\"mdi:chevron-down\",\"cmd_t\":\"~/cmd/fm\",\"pl_prs\":\"down\""},
     {"sensor", "rds_name", "\"name\":\"RDS station\",\"ic\":\"mdi:radio-tower\",\"stat_t\":\"~/state\",\"val_tpl\":\"{{value_json.rds_name}}\""},
     {"sensor", "rds_text", "\"name\":\"RDS text\",\"ic\":\"mdi:text\",\"stat_t\":\"~/state\",\"val_tpl\":\"{{value_json.rds_text}}\""},
+    {"notify", "announce", "\"name\":\"Announcement\",\"ic\":\"mdi:bullhorn\",\"cmd_t\":\"~/cmd/announce\""},
 };
 #define ENTITIES_NO     (sizeof(entities)/sizeof(entities[0]))
 
@@ -279,6 +283,7 @@ static uint32_t hash_string(const char* str) {      // FNV-1a
 }
 
 static const char* get_player_state(void) {
+    if (VS1053_isAnnouncing()) { return "Announcement"; }
     if (VS1053_isLineInActive()) { return radio_screen_is_seeking() ? "FM seeking" : "FM radio"; }
     switch (VS1053_getStreamState()) {
         case STREAM_HOME:
@@ -425,7 +430,7 @@ static void add_text(const char* key, const char* text) {
 
 /* null makes Home Assistant show "unknown" */
 static void prepare_player_state(void) {
-    bool fm = VS1053_isLineInActive();
+    bool fm = VS1053_isLineInActive() || VS1053_isRadioInterrupted();
     uint16_t freq = radio_screen_get_frequency();
     char freq_text[8] = "null";
     if (freq != 0) { snprintf(freq_text, sizeof(freq_text), "%u.%u", freq / 100u, (freq % 100u) / 10u); }
@@ -487,6 +492,26 @@ static uint16_t parse_frequency(const char* str) {
     return (freq <= 20000) ? (uint16_t)freq : 0;
 }
 
+/* "<address>" or "<volume> <address>" */
+static void play_announcement(const char* value) {
+    uint8_t volume = 0;
+    if (*value >= '0' && *value <= '9') {
+        char* end;
+        long number = strtol(value, &end, 10);
+        if (*end != ' ' || number < 1 || number > 100) {
+            SYS_CONSOLE_PRINT("MQTT: wrong announcement volume\r\n");
+            return;
+        }
+        volume = (uint8_t)number;
+        value = end + 1;
+    }
+    if (strncmp(value, "http://", 7) != 0) {
+        SYS_CONSOLE_PRINT("MQTT: announcement has to be an http:// address\r\n");
+        return;
+    }
+    VS1053_send_announcement_thread_safe(value, volume);
+}
+
 static void execute_command(const char* command, const char* value) {
     SYS_CONSOLE_PRINT("MQTT: command %s, value %s\r\n", command, value);
     if (strcmp(command, "player") == 0) {
@@ -510,10 +535,13 @@ static void execute_command(const char* command, const char* value) {
             if (!VS1053_isLineInActive()) { radio_screen_start(); }
         }
         else if (strcmp(value, "OFF") == 0) {
-            if (VS1053_isLineInActive()) { VS1053_send_cmd_thread_safe(VS_MSG_STOP, 0); }
+            if (VS1053_isLineInActive() || VS1053_isRadioInterrupted()) { VS1053_send_cmd_thread_safe(VS_MSG_STOP, 0); }
         }
         else if (strcmp(value, "up") == 0) { radio_screen_remote_seek(true); }
         else if (strcmp(value, "down") == 0) { radio_screen_remote_seek(false); }
+    }
+    else if (strcmp(command, "announce") == 0) {
+        play_announcement(value);
     }
     else if (strcmp(command, "freq") == 0) {
         if (!radio_screen_remote_tune(parse_frequency(value))) { SYS_CONSOLE_PRINT("MQTT: wrong frequency\r\n"); }

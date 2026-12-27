@@ -11,6 +11,8 @@ static char* working_buffer = NULL;
 static uint16_t http_code = 0;
 static http_err_t error_code = HTTP_ERR_UNKNOWN;
 
+static int32_t content_length = -1;
+static size_t body_len = 0;        //Bytes after the headers in the last received data
 static bool skip_line = false;     //Rest of a line longer than the buffer is ignored
 
 static void analyze_line(char* line, uri_t* uri);
@@ -22,6 +24,8 @@ bool http_prepare_parser(void) {
     http_release_parser();  //Previous connection may have been lost before the end of headers
     http_code = 0;
     skip_line = false;
+    content_length = -1;
+    body_len = 0;
     error_code = HTTP_ERR_UNKNOWN;
     working_buffer = (char*)pvPortMalloc(WORKING_BUFFER_SIZE*sizeof(char));
     if (working_buffer == NULL) {
@@ -43,6 +47,14 @@ void http_release_parser(void) {
 
 http_err_t http_get_err_code(void) {
     return error_code;
+}
+
+int32_t http_get_content_length(void) {
+    return content_length;
+}
+
+size_t http_get_body_len(void) {
+    return body_len;
 }
 
 static http_res_t http_finalize_parsing(uri_t* uri) {
@@ -88,6 +100,9 @@ static void analyze_line(char* line, uri_t* uri) {
     while (*value == ' ' || *value == '\t') { value++; }    //Space after colon is optional
     if (is_header(line, "Location")) {
         parse_url(value, strlen(value), uri);
+    }
+    else if (is_header(line, "Content-Length")) {
+        content_length = (*value >= '0' && *value <= '9') ? strtol(value, NULL, 10) : -1;
     }
     else if (is_header(line, "icy-name")) {
         analyze_icy_name(value);
@@ -148,6 +163,7 @@ http_res_t http_parse_headers(char* str, size_t len, uri_t* uri) {
         working_buffer[used + chunk] = '\0';
         str += chunk;
         len -= chunk;
+        size_t filled = used + chunk;   //The body is binary, so strlen() can't be used for it
         
         //Received data may contain many lines, so parse all complete ones
         char* line_end;
@@ -158,10 +174,14 @@ http_res_t http_parse_headers(char* str, size_t len, uri_t* uri) {
             }
             else {
                 http_res_t result = parse_line(uri);
-                if (result != HTTP_HEADER_IN_PROGRESS) { return result; }
+                if (result != HTTP_HEADER_IN_PROGRESS) {
+                    body_len = filled - (line_end + 2 - working_buffer) + len;
+                    return result;
+                }
             }
             //Source and destination overlap, so memmove is necessary
             char* next_line = line_end + 2;
+            filled -= next_line - working_buffer;
             memmove(working_buffer, next_line, strlen(next_line) + 1);
         }
         

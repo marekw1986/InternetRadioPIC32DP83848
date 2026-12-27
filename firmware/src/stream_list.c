@@ -75,7 +75,10 @@ bool parse_stream_data_line(char* line, size_t line_len, char* stream_name, size
             strncpy(stream_name, line, stream_name_len);
         }
         if (stream_url) {
-            strncpy(stream_url, url, stream_url_len);
+            // stream_url may be the buffer that holds the line, so memmove is necessary
+            size_t url_size = strlen(url) + 1;
+            if (url_size > stream_url_len) { url_size = stream_url_len; }
+            memmove(stream_url, url, url_size);
         }
         return true;
     }

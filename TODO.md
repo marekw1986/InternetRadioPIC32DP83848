@@ -31,6 +31,7 @@ Internet radio based on PIC32
 	- [ ] Build option without web server
 	- [x] Station selection
 	- [x] RF tuner: on/off, seek, frequency, RDS
+	- [x] Announcements (text to speech)
 - [ ] Add support for m3u playlists
 - [ ] Determine cause of ocassional failures of HTTP server/WebUI
 

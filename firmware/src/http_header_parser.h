@@ -25,6 +25,9 @@ bool http_prepare_parser(void);
 void http_release_parser(void);
 http_err_t http_get_err_code(void);
 http_res_t http_parse_headers(char* str, size_t len, uri_t* uri);
+/* Valid after HTTP_HEADER_OK, until the parser is prepared again */
+int32_t http_get_content_length(void);      // -1 if not given
+size_t http_get_body_len(void);             // number of last bytes passed to the parser that belong to the body
 uint8_t parse_url (const char* str, size_t len, uri_t* uri);
 #ifdef	__cplusplus
 }
