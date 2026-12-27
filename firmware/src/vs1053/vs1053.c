@@ -1115,6 +1115,18 @@ StreamState_t VS1053_getStreamState(void) {
     return StreamState;
 }
 
+uint16_t VS1053_getCurrentStreamId(void) {
+    switch (StreamState) {
+        case STREAM_HOME:
+        case STREAM_FILE_FILL_BUFFER:
+        case STREAM_FILE_PLAY_REST:
+        case STREAM_FILE_GET_DATA:
+            return 0;
+        default:
+            return (uint16_t)current_stream_ind;
+    }
+}
+
 /*
  * Commands are sent from the TCP/IP task, so waiting for a free slot must be
  * short: blocking here stops the whole network stack.

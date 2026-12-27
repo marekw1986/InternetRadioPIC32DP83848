@@ -50,6 +50,7 @@
 #include "radio/si4735_test.h"
 #include "common.h"
 #include "stream_list.h"
+#include "mqtt/mqtt_ha.h"
 
 // *****************************************************************************
 // *****************************************************************************
@@ -274,6 +275,7 @@ void APP_Tasks ( void )
             else if (tcpipStat == SYS_STATUS_READY) {
                 //TCP/IP stack is ready
                 HTTP_APP_Initialize();
+                mqtt_ha_init();
                 appData.state = APP_STATE_INIT_FINALIZE;
             }
             break;
@@ -294,6 +296,7 @@ void APP_Tasks ( void )
         {
             VS1053_handle();   
             ui_handle();
+            mqtt_ha_handle();
             break;
         }
 

@@ -82,6 +82,23 @@ bool parse_stream_data_line(char* line, size_t line_len, char* stream_name, size
     return false;    
 }
 
+bool stream_list_for_each(stream_list_callback_t callback, void* context) {
+    char line[512];     // the same size as elsewhere, longer lines would shift ids
+    char name[STREAM_NAME_LEN+1];
+    uint16_t id = 0;
+
+    SYS_FS_HANDLE file = SYS_FS_FileOpen(STREAM_LIST_PATH, SYS_FS_FILE_OPEN_READ);
+    if (file == SYS_FS_HANDLE_INVALID) { return false; }
+    while (SYS_FS_FileStringGet(file, line, sizeof(line)) == SYS_FS_RES_SUCCESS) {
+        id++;
+        memset(name, 0x00, sizeof(name));
+        if (!parse_stream_data_line(line, strlen(line), name, sizeof(name)-1, NULL, 0)) { continue; }
+        if (!callback(id, name, context)) { break; }
+    }
+    SYS_FS_FileClose(file);
+    return true;
+}
+
 void stream_list_draw_menu_page(uint16_t id) {
     char name[256];
     uint16_t current_id = 0;

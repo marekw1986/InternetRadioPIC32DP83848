@@ -501,6 +501,9 @@
         <itemPath>../src/lcd/dir_list.h</itemPath>
         <itemPath>../src/lcd/radio_screen.h</itemPath>
       </logicalFolder>
+      <logicalFolder name="mqtt" displayName="mqtt" projectFiles="true">
+        <itemPath>../src/mqtt/mqtt_ha.h</itemPath>
+      </logicalFolder>
       <logicalFolder name="f2" displayName="radio" projectFiles="true">
         <itemPath>../src/radio/si4735.h</itemPath>
         <itemPath>../src/radio/si4735_hal.h</itemPath>
@@ -830,6 +833,9 @@
         <itemPath>../src/lcd/dir_list.c</itemPath>
         <itemPath>../src/lcd/radio_screen.c</itemPath>
       </logicalFolder>
+      <logicalFolder name="mqtt" displayName="mqtt" projectFiles="true">
+        <itemPath>../src/mqtt/mqtt_ha.c</itemPath>
+      </logicalFolder>
       <logicalFolder name="f2" displayName="radio" projectFiles="true">
         <itemPath>../src/radio/si4735.c</itemPath>
         <itemPath>../src/radio/si4735_hal.c</itemPath>
@@ -914,7 +920,7 @@
         <targetDevice>PIC32MX795F512L</targetDevice>
         <targetHeader></targetHeader>
         <targetPluginBoard></targetPluginBoard>
-        <platformTool>noID</platformTool>
+        <platformTool>PICkit3PlatformTool</platformTool>
         <languageToolchain>XC32</languageToolchain>
         <languageToolchainVersion>4.35</languageToolchainVersion>
         <platform>2</platform>

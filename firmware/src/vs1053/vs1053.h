@@ -77,6 +77,7 @@ void VS1053_toggleLoop(void);
 bool VS1053_getLoop(void);
 bool VS1053_getDirFlag();
 StreamState_t VS1053_getStreamState(void);
+uint16_t VS1053_getCurrentStreamId(void);     // 0 if no stream is played
 void VS1053_activate_spectrum_analyzer(void);
 void VS1053_read_spectrum_analyzer(void);
 bool VS1053_send_cmd_thread_safe(uint8_t cmd, uint32_t param);

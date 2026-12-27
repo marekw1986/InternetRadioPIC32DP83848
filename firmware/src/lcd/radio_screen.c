@@ -355,11 +355,16 @@ void radio_screen_seek_prev(void) {
     if (radio_state == RADIO_LISTENING) { radio_start_seek(SEEK_DOWN); }
 }
 
-/* Power up the Si4735 (first time only), route its output (VS1053 LINE1/
-   LINE2) to the headphones/line out and seek to the first station.
-   Leaving radio mode happens inside the VS1053 driver as soon as a stream
-   or file is started. */
-void radio_screen_start(void) {
+/* A tune is not accepted reliably while a seek is running */
+static void radio_cancel_seek(void) {
+    if (radio_state == RADIO_SEEKING) {
+        si4735_getStatus(0, 1);
+        radio_wait_tune_complete();
+    }
+}
+
+/* Power up, enter radio mode and show the screen. False if the chip is dead. */
+static bool radio_prepare(void) {
     if (!radio_powered) {
         /* The driver default (10 ms) is too short for the crystal; this
            applies to both power-ups below (setup and setFM). */
@@ -393,18 +398,63 @@ void radio_screen_start(void) {
 
     if (!radio_powered) {
         radio_fail();
-        return;
+        return false;
     }
 
-    if (radio_state == RADIO_SEEKING) {
-        /* The radio was left during a seek: cancel it */
-        si4735_getStatus(0, 1);
-        radio_wait_tune_complete();
-    }
+    radio_cancel_seek();                /* the radio was left during a seek */
+    return true;
+}
+
+/* Power up the Si4735 (first time only), route its output (VS1053 LINE1/
+   LINE2) to the headphones/line out and seek to the first station.
+   Leaving radio mode happens inside the VS1053 driver as soon as a stream
+   or file is started. */
+void radio_screen_start(void) {
+    if (!radio_prepare()) { return; }
+
     /* Tune to the top of the band, so the seek up wraps to 87.5 MHz */
     si4735_setFrequency(RADIO_FM_MAX_FREQ);
     if (!radio_wait_tune_complete()) {
         SYS_CONSOLE_PRINT("Radio: tune to band top did not complete\r\n");
     }
     radio_start_seek(SEEK_UP);
+}
+
+void radio_screen_remote_seek(bool up) {
+    if (!VS1053_isLineInActive() || radio_state == RADIO_OFF) {
+        radio_screen_start();
+    } else if (radio_state == RADIO_LISTENING) {
+        /* A menu may be open; the screen also has to be shown for the seek to be followed */
+        ui_switch_state(UI_HANDLE_RADIO_SCREEN);
+        radio_start_seek(up ? SEEK_UP : SEEK_DOWN);
+    }
+}
+
+bool radio_screen_remote_tune(uint16_t freq) {
+    freq = (uint16_t)((freq + RADIO_FM_STEP / 2u) / RADIO_FM_STEP * RADIO_FM_STEP);
+    if (!radio_freq_in_band(freq)) { return false; }
+
+    if (!VS1053_isLineInActive() || radio_state == RADIO_OFF) {
+        if (!radio_prepare()) { return true; }
+    } else {
+        ui_switch_state(UI_HANDLE_RADIO_SCREEN);
+        radio_cancel_seek();
+    }
+    si4735_setFrequency(freq);
+    if (!radio_wait_tune_complete()) {
+        SYS_CONSOLE_PRINT("Radio: tune did not complete\r\n");
+    }
+    radio_clear_reception();
+    /* The user has chosen this frequency, whatever the reception is */
+    radio_finish_seek(true);
+    return true;
+}
+
+uint16_t radio_screen_get_frequency(void) {
+    if (!VS1053_isLineInActive() || radio_state == RADIO_OFF || !radio_station_found) { return 0; }
+    return radio_freq;
+}
+
+bool radio_screen_is_seeking(void) {
+    return VS1053_isLineInActive() && radio_state == RADIO_SEEKING;
 }

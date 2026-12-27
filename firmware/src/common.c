@@ -130,3 +130,20 @@ void safe_free(void* ptr) {
     free(ptr);
     (void)xTaskResumeAll();
 }
+
+size_t heap_largest_free_block(void) {
+    size_t low = 0;                 // can be allocated
+    size_t high = 128 * 1024;       // can't be allocated, exceeds RAM size
+    while (high - low > 1024) {
+        size_t size = low + (high - low) / 2;
+        void* ptr = safe_malloc(size);
+        if (ptr != NULL) {
+            safe_free(ptr);
+            low = size;
+        }
+        else {
+            high = size;
+        }
+    }
+    return low;
+}

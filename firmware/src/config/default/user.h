@@ -37,6 +37,8 @@ extern "C" {
 
 #define USE_LCD_UI
 #define STREAM_LIST_PATH "/mnt/myDrive1/radio.txt"
+// Outside of the directory served by HTTP server, as it contains a password
+#define MQTT_CONFIG_PATH "/mnt/myDrive1/mqtt.txt"
 
 // Task-safe malloc/calloc/free (see common.c). configuration.h must use them for
 // TCPIP_HTTP_NET_MALLOC_FUNC/FREE_FUNC and TCPIP_STACK_MALLOC/CALLOC/FREE_FUNC:
@@ -44,6 +46,8 @@ extern "C" {
 void* safe_malloc(size_t size);
 void* safe_calloc(size_t nmemb, size_t size);
 void safe_free(void* ptr);
+// Diagnostics: size of the largest block that can be allocated now (1 KB resolution)
+size_t heap_largest_free_block(void);
 
 //DOM-IGNORE-BEGIN
 #ifdef __cplusplus

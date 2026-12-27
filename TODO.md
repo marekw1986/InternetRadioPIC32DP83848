@@ -24,6 +24,13 @@ Internet radio based on PIC32
 	- [ ] Add RF tuner support to LCD UI
 	- [ ] Add RF tuner support to Web UI
 - [ ] Add Home Assistant MQTT integration.
+	- [x] Volume, loop, stop/next/previous, player state, title and artist
+	- [ ] Test on hardware
+	- [ ] Browse and play files from USB/SD
+	- [ ] Home Assistant media_player integration
+	- [ ] Build option without web server
+	- [x] Station selection
+	- [x] RF tuner: on/off, seek, frequency, RDS
 - [ ] Add support for m3u playlists
 - [ ] Determine cause of ocassional failures of HTTP server/WebUI
 

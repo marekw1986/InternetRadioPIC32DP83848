@@ -46,7 +46,7 @@ children:
     - type: Values
       children:
       - type: User
-        attributes: {value: '6'}
+        attributes: {value: '7'}
 - type: Attachments
   children:
   - type: GenericDependency
