@@ -11,7 +11,8 @@
  *   etherplayer/<id>/cmd/fm      "ON", "OFF", "up", "down" (seek in the band that is on)
  *   etherplayer/<id>/cmd/freq    "64.0".."108.0" (MHz)
  *   etherplayer/<id>/cmd/am      the same as fm
- *   etherplayer/<id>/cmd/am_freq "153".."279", "520".."1710" (kHz)
+ *   etherplayer/<id>/cmd/am_freq "153".."30000" (kHz), hundredths are used in SSB
+ *   etherplayer/<id>/cmd/am_mode "AM", "LSB", "USB"
  *   etherplayer/<id>/cmd/announce  http:// address of an audio file, optionally
  *                                preceded by volume: "80 http://..."
  *   homeassistant/<component>/<id>/<object>/config   discovery, retained
@@ -45,12 +46,12 @@
 // texts at their maximum length and every character escaped.
 #define MQTT_HA_TX_BUF_SIZE         768
 #define MQTT_HA_RX_BUF_SIZE         384
-#define MQTT_HA_PAYLOAD_SIZE        800
+#define MQTT_HA_PAYLOAD_SIZE        880
 #define MQTT_HA_TOPIC_SIZE          80
 #define MQTT_HA_VALUE_SIZE          (4 + 255 + 1)   // announcement: volume and address
 // List of stations is allocated only while it is being sent
 #define MQTT_HA_STATIONS_MAX_SIZE   4096
-#define MQTT_HA_FREQ_MAX            200000  // hundredths of MHz or kHz
+#define MQTT_HA_FREQ_MAX            3000000 // hundredths of MHz or kHz
 #define MQTT_HA_ESCAPED_NAME_SIZE   (2 * STREAM_NAME_LEN + 1)
 
 typedef enum {
@@ -74,7 +75,7 @@ typedef enum {
 
 // Subscribed one by one: with a wildcard anyone could send a topic longer than
 // RX buffer, and wolfMQTT can only disconnect then
-static const char* const commands[] = {"player", "volume", "loop", "station", "fm", "freq", "am", "am_freq", "announce"};
+static const char* const commands[] = {"player", "volume", "loop", "station", "fm", "freq", "am", "am_freq", "am_mode", "announce"};
 #define COMMANDS_NO     (sizeof(commands)/sizeof(commands[0]))
 
 typedef struct {
@@ -148,8 +149,10 @@ static const mqtt_ha_entity_t entities[] = {
     {"button", "fm_down", "\"name\":\"Radio seek down\",\"ic\":\"mdi:chevron-down\",\"cmd_t\":\"~/cmd/fm\",\"pl_prs\":\"down\""},
     {"switch", "am",     "\"name\":\"AM radio\",\"ic\":\"mdi:radio-am\",\"cmd_t\":\"~/cmd/am\","
                          "\"stat_t\":\"~/state\",\"val_tpl\":\"{{value_json.am}}\""},
-    {"number", "am_freq", "\"name\":\"AM frequency\",\"ic\":\"mdi:sine-wave\",\"cmd_t\":\"~/cmd/am_freq\",\"min\":153,\"max\":1710,\"step\":1,"
+    {"number", "am_freq", "\"name\":\"AM frequency\",\"ic\":\"mdi:sine-wave\",\"cmd_t\":\"~/cmd/am_freq\",\"min\":153,\"max\":30000,\"step\":0.01,"
                          "\"mode\":\"box\",\"unit_of_meas\":\"kHz\",\"stat_t\":\"~/state\",\"val_tpl\":\"{{value_json.am_freq}}\""},
+    {"select", "am_mode", "\"name\":\"AM mode\",\"ic\":\"mdi:waveform\",\"cmd_t\":\"~/cmd/am_mode\",\"ops\":[\"AM\",\"LSB\",\"USB\"],"
+                         "\"stat_t\":\"~/state\",\"val_tpl\":\"{{value_json.am_mode}}\""},
     {"sensor", "rds_name", "\"name\":\"RDS station\",\"ic\":\"mdi:radio-tower\",\"stat_t\":\"~/state\",\"val_tpl\":\"{{value_json.rds_name}}\""},
     {"sensor", "rds_text", "\"name\":\"RDS text\",\"ic\":\"mdi:text\",\"stat_t\":\"~/state\",\"val_tpl\":\"{{value_json.rds_text}}\""},
     {"notify", "announce", "\"name\":\"Announcement\",\"ic\":\"mdi:bullhorn\",\"cmd_t\":\"~/cmd/announce\""},
@@ -438,6 +441,8 @@ static void add_text(const char* key, const char* text) {
     strcat(ha->payload, "\"");
 }
 
+static const char* const am_mode_names[] = {"AM", "LSB", "USB"};      // radio_am_mode_t
+
 static bool is_radio_selected(radio_band_t band) {
     return (VS1053_isLineInActive() || VS1053_isRadioInterrupted()) && radio_screen_get_band() == band;
 }
@@ -446,19 +451,20 @@ static bool is_radio_selected(radio_band_t band) {
 static void prepare_player_state(void) {
     bool fm = is_radio_selected(RADIO_BAND_FM);
     bool am = is_radio_selected(RADIO_BAND_AM);
-    uint16_t freq = radio_screen_get_frequency();
-    char fm_freq[8] = "null";
-    char am_freq[8] = "null";
-    if (freq != 0 && fm) { snprintf(fm_freq, sizeof(fm_freq), "%u.%u", freq / 100u, (freq % 100u) / 10u); }
-    if (freq != 0 && am) { snprintf(am_freq, sizeof(am_freq), "%u", freq); }
+    uint32_t freq = radio_screen_get_frequency();
+    char fm_freq[16] = "null";
+    char am_freq[16] = "null";
+    if (freq != 0 && fm) { snprintf(fm_freq, sizeof(fm_freq), "%u.%u", (unsigned)(freq / 100u), (unsigned)((freq % 100u) / 10u)); }
+    if (freq != 0 && am) { snprintf(am_freq, sizeof(am_freq), "%u.%02u", (unsigned)(freq / 100u), (unsigned)(freq % 100u)); }
     bool has_station = (ha->station[0] != '\0');
     const char* quote = has_station ? "\"" : "";
 
     snprintf(ha->topic, sizeof(ha->topic), "etherplayer/%s/state", ha->id);
     snprintf(ha->payload, sizeof(ha->payload),
-        "{\"state\":\"%s\",\"volume\":%u,\"loop\":\"%s\",\"fm\":\"%s\",\"freq\":%s,\"am\":\"%s\",\"am_freq\":%s,\"station\":%s%s%s",
+        "{\"state\":\"%s\",\"volume\":%u,\"loop\":\"%s\",\"fm\":\"%s\",\"freq\":%s,\"am\":\"%s\",\"am_freq\":%s,\"am_mode\":\"%s\",\"station\":%s%s%s",
         get_player_state(), VS1053_getVolume(), VS1053_getLoop() ? "ON" : "OFF", fm ? "ON" : "OFF", fm_freq,
-        am ? "ON" : "OFF", am_freq, quote, has_station ? ha->station : "null", quote);
+        am ? "ON" : "OFF", am_freq, am_mode_names[radio_screen_get_am_mode()],
+        quote, has_station ? ha->station : "null", quote);
     add_text("title", mediainfo_title_get());
     add_text("artist", mediainfo_artist_get());
     add_text("rds_name", fm ? rds_get_name() : "");
@@ -540,8 +546,17 @@ static void control_radio(radio_band_t band, const char* value) {
     else if (strcmp(value, "down") == 0) { radio_screen_remote_seek(band, false); }
 }
 
+static void select_am_mode(const char* name) {
+    for (size_t i = 0; i < sizeof(am_mode_names)/sizeof(am_mode_names[0]); i++) {
+        if (strcmp(name, am_mode_names[i]) == 0) {
+            radio_screen_set_am_mode((radio_am_mode_t)i);
+            return;
+        }
+    }
+}
+
 static void tune_radio(radio_band_t band, uint32_t freq) {
-    if (freq > UINT16_MAX || !radio_screen_remote_tune(band, freq)) { SYS_CONSOLE_PRINT("MQTT: wrong frequency\r\n"); }
+    if (!radio_screen_remote_tune(band, freq)) { SYS_CONSOLE_PRINT("MQTT: wrong frequency\r\n"); }
 }
 
 static void execute_command(const char* command, const char* value) {
@@ -575,7 +590,10 @@ static void execute_command(const char* command, const char* value) {
         control_radio(RADIO_BAND_AM, value);
     }
     else if (strcmp(command, "am_freq") == 0) {
-        tune_radio(RADIO_BAND_AM, parse_frequency(value) / 100);    // in kHz
+        tune_radio(RADIO_BAND_AM, parse_frequency(value));          // in 10 Hz
+    }
+    else if (strcmp(command, "am_mode") == 0) {
+        select_am_mode(value);
     }
 }
 

@@ -33,7 +33,8 @@ Internet radio based on PIC32
 	- [x] RF tuner: on/off, seek, frequency, RDS
 	- [x] Announcements (text to speech)
 	- [x] AM radio (long and medium wave), FM from 64 MHz
-	- [ ] Test AM reception with a proper antenna
+	- [x] Short wave and SSB
+	- [ ] Test AM and SSB reception with a proper antenna
 - [ ] Add support for m3u playlists
 - [ ] Determine cause of ocassional failures of HTTP server/WebUI
 

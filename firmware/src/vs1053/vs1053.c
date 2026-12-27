@@ -63,7 +63,7 @@ typedef enum {RESUME_NOTHING = 0, RESUME_STREAM, RESUME_FILE, RESUME_RADIO} resu
 static bool interrupted = false;
 static resume_t resume_what = RESUME_NOTHING;
 static uint16_t resume_stream_id;
-static uint16_t resume_frequency;               /* 0: seek the first station */
+static uint32_t resume_frequency;               /* 0: seek the first station */
 #ifdef USE_LCD_UI
 static radio_band_t resume_band;
 #endif

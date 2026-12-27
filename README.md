@@ -25,11 +25,26 @@ radio connects to the broker, so restart the radio after changing the file.
 FM can be tuned from 64 to 108 MHz. Seeking covers 87.5-108 MHz, or 64-108 MHz when it starts below 87.5 MHz.
 The Si4732 can't receive anything above 108 MHz, so the airband and the 2 m amateur band aren't available.
 
-AM covers long wave (153-279 kHz) and medium wave (520-1710 kHz, 9 kHz channels for seeking). It needs a ferrite
-or loop antenna connected to X2 of the tuner board. The seek buttons work in the band that is on.
-AM can be started only from Home Assistant or with the `amtune` console command, there is no menu item on the LCD.
+AM covers 153 kHz to 30 MHz. The antenna is connected to X2 of the tuner board: a ferrite or loop antenna for long
+and medium wave, a few metres of wire for short wave. Seeking works in the band that is on: long wave, medium wave
+(9 kHz channels) or one of the short wave broadcast bands. AM can be started only from Home Assistant or with the
+`amtune` console command, there is no menu item on the LCD.
 
-Console commands `amscan` and `amtune <kHz>` help to check the reception and to set the antenna.
+Console commands `amscan` and `amtune <kHz>` help to check long and medium wave reception and to set the antenna.
+
+### SSB
+
+"AM mode" in Home Assistant selects AM, LSB or USB. SSB is tuned with "AM frequency" in 10 Hz steps; the seek buttons
+change the frequency by 100 Hz. Amateurs use LSB below 10 MHz and USB above.
+
+The Si4732-A10 and Si4735-D60 need a patch for SSB, loaded each time SSB is turned on, which takes a few seconds.
+The patch isn't a part of this project, because its license is not known. To use SSB:
+
+1. Download `patch_full.h` from the `src` directory of the [SI4735 Arduino library](https://github.com/pu2clr/SI4735).
+2. Convert it: `python3 tools/ssb_patch.py patch_full.h ssb_patch.bin`
+3. Copy `ssb_patch.bin` to the drive, next to `mqtt.txt`.
+
+Without this file only AM can be selected.
 
 ### Announcements
 

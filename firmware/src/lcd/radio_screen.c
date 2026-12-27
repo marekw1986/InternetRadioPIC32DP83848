@@ -11,6 +11,7 @@
 #include "../radio/si4735_hal.h"
 #include "../vs1053/mediainfo.h"
 #include "../vs1053/vs1053.h"
+#include "system/fs/sys_fs.h"
 
 /* FM, in 10 kHz units (10000 = 100.00 MHz). The chip can't receive anything
    outside of 64..108 MHz in FM mode. */
@@ -21,8 +22,10 @@
 /* AM, in kHz */
 #define RADIO_LW_MIN_FREQ      153u
 #define RADIO_LW_MAX_FREQ      279u
-#define RADIO_MW_TUNE_MIN      520u
 #define RADIO_MW_TUNE_MAX      1710u
+#define RADIO_AM_TUNE_MAX      30000u
+#define RADIO_SW_ANTENNA_MIN   1800u    /* wire antenna above, ferrite or loop below */
+#define RADIO_SW_STEP          5u
 #define RADIO_MW_MIN_FREQ      522u     /* 9 kHz channels (Europe, Africa, Asia) */
 #define RADIO_MW_MAX_FREQ      1620u
 #define RADIO_AM_STEP          9u
@@ -55,6 +58,14 @@
 #define RADIO_AM_SEEK_RSSI_MIN 25u      /* chip defaults */
 #define RADIO_AM_SEEK_SNR_MIN  5u
 
+/* SSB, frequencies in 10 Hz units */
+#define RADIO_LSB_START_FREQ   710000u  /* the first time, when nothing was tuned yet */
+#define RADIO_USB_START_FREQ   1420000u
+#define RADIO_SSB_STEP         10u
+#define RADIO_SSB_BANDWIDTH    2u       /* 3 kHz */
+#define RADIO_PATCH_LINE       8u       /* the patch consists of 8 byte commands */
+#define RADIO_PATCH_MAX_SIZE   32768
+
 #define RADIO_ROW_FREQ         1
 #define RADIO_ROW_SIGNAL       2        /* RadioText once received */
 #define RADIO_ROW_VOLUME       3        /* its left part belongs to ui.c */
@@ -74,10 +85,25 @@ static const radio_range_t radio_range_fm = {RADIO_FM_MIN_FREQ, RADIO_FM_MAX_FRE
 static const radio_range_t radio_range_fm_wide = {RADIO_FM_TUNE_MIN, RADIO_FM_MAX_FREQ, RADIO_FM_STEP};
 static const radio_range_t radio_range_lw = {RADIO_LW_MIN_FREQ, RADIO_LW_MAX_FREQ, RADIO_AM_STEP};
 static const radio_range_t radio_range_mw = {RADIO_MW_MIN_FREQ, RADIO_MW_MAX_FREQ, RADIO_AM_STEP};
+/* Short wave broadcast bands. A seek stays in one of them. The chip can't seek
+   above 23 MHz. */
+static const radio_range_t radio_ranges_sw[] = {
+    { 2300,  2495, RADIO_SW_STEP}, { 3200,  3400, RADIO_SW_STEP}, { 3900,  4000, RADIO_SW_STEP},
+    { 4750,  5060, RADIO_SW_STEP}, { 5900,  6200, RADIO_SW_STEP}, { 7200,  7450, RADIO_SW_STEP},
+    { 9400,  9900, RADIO_SW_STEP}, {11600, 12100, RADIO_SW_STEP}, {13570, 13870, RADIO_SW_STEP},
+    {15100, 15830, RADIO_SW_STEP}, {17480, 17900, RADIO_SW_STEP}, {18900, 19020, RADIO_SW_STEP},
+    {21450, 21850, RADIO_SW_STEP}
+};
+#define RADIO_SW_RANGES        (sizeof(radio_ranges_sw)/sizeof(radio_ranges_sw[0]))
 
 static radio_state_t radio_state = RADIO_OFF;
 static radio_band_t radio_band = RADIO_BAND_FM;             /* mode of the chip when powered */
 static const radio_range_t* radio_seek_range = NULL;        /* set in the chip */
+static radio_am_mode_t radio_am_mode = RADIO_MODE_AM;       /* selected */
+static bool radio_ssb_loaded = false;                       /* the chip runs with the SSB patch */
+static int8_t radio_wire_antenna = -1;                      /* antenna matching set in the chip, -1: none */
+static int16_t radio_offset = 0;                            /* Hz, added to radio_freq in SSB */
+static uint32_t radio_ssb_freq = 0;                         /* last one, in 10 Hz units */
 static bool radio_powered = false;
 static bool radio_held = false;             /* the chip is used by a test */
 static bool radio_held_redraw = false;
@@ -95,8 +121,7 @@ static uint8_t radio_scroll_pos;
 
 static bool radio_freq_in_band(radio_band_t band, uint16_t freq) {
     if (band == RADIO_BAND_AM) {
-        return ((freq >= RADIO_LW_MIN_FREQ) && (freq <= RADIO_LW_MAX_FREQ)) ||
-               ((freq >= RADIO_MW_TUNE_MIN) && (freq <= RADIO_MW_TUNE_MAX));
+        return (freq >= RADIO_LW_MIN_FREQ) && (freq <= RADIO_AM_TUNE_MAX);
     }
     return (freq >= RADIO_FM_TUNE_MIN) && (freq <= RADIO_FM_MAX_FREQ);
 }
@@ -104,19 +129,34 @@ static bool radio_freq_in_band(radio_band_t band, uint16_t freq) {
 static const radio_range_t* radio_get_range(uint16_t freq) {
     /* 0: reading the frequency has failed */
     if (radio_band == RADIO_BAND_AM) {
-        return (freq != 0 && freq <= RADIO_LW_MAX_FREQ) ? &radio_range_lw : &radio_range_mw;
+        if (freq != 0 && freq <= RADIO_LW_MAX_FREQ) { return &radio_range_lw; }
+        if (freq <= RADIO_MW_TUNE_MAX) { return &radio_range_mw; }
+        for (size_t i = 0; i < RADIO_SW_RANGES; i++) {
+            if (freq <= radio_ranges_sw[i].max) { return &radio_ranges_sw[i]; }
+        }
+        return &radio_ranges_sw[RADIO_SW_RANGES - 1];
     }
     return (freq != 0 && freq < RADIO_FM_MIN_FREQ) ? &radio_range_fm_wide : &radio_range_fm;
 }
 
+static bool radio_is_ssb(void) {
+    return radio_band == RADIO_BAND_AM && radio_am_mode != RADIO_MODE_AM;
+}
+
 static const char* radio_band_name(void) {
-    return (radio_band == RADIO_BAND_AM) ? "AM" : "FM";
+    if (radio_band == RADIO_BAND_FM) { return "FM"; }
+    if (radio_am_mode == RADIO_MODE_AM) { return "AM"; }
+    return (radio_am_mode == RADIO_MODE_LSB) ? "LSB" : "USB";
 }
 
 static void radio_format_freq(char* buf, size_t len, const char* prefix, uint16_t freq) {
     bool valid = radio_freq_in_band(radio_band, freq);
     if (radio_band == RADIO_BAND_AM) {
-        if (valid) { snprintf(buf, len, "%s%u kHz", prefix, (unsigned)freq); }
+        if (valid && radio_is_ssb()) {
+            uint32_t hz = freq * 1000u + (uint32_t)(int32_t)radio_offset;
+            snprintf(buf, len, "%s%u.%02u kHz", prefix, (unsigned)(hz / 1000u), (unsigned)(hz % 1000u / 10u));
+        }
+        else if (valid) { snprintf(buf, len, "%s%u kHz", prefix, (unsigned)freq); }
         else { snprintf(buf, len, "%s--- kHz", prefix); }
     } else if (valid) {
         snprintf(buf, len, "%s%u.%u MHz", prefix,
@@ -220,6 +260,22 @@ static void radio_fail(void) {
     radio_screen_draw();
 }
 
+/* Frequency in the units of the chip. False if tuning did not complete. */
+static bool radio_tune(uint16_t freq) {
+    if (radio_band == RADIO_BAND_AM) {
+        /* 0: matched to a ferrite or loop antenna automatically, 1: the minimum,
+           for a wire. Setting it tunes the chip to the old frequency. */
+        int8_t wire = (freq > RADIO_SW_ANTENNA_MIN) ? 1 : 0;
+        if (wire != radio_wire_antenna) {
+            radio_wire_antenna = wire;
+            si4735_setTuneFrequencyAntennaCapacitor((uint16_t)wire);
+            radio_wait_tune_complete();
+        }
+    }
+    si4735_setFrequency(freq);
+    return radio_wait_tune_complete();
+}
+
 /*
  * Start ONE hardware seek with wrap-around. Its progress is followed by
  * radio_handle_seek(), so the UI stays responsive.
@@ -231,6 +287,7 @@ static void radio_start_seek(uint8_t direction) {
         radio_seek_range = range;
         if (radio_band == RADIO_BAND_AM) {
             si4735_setSeekAmLimits(range->min, range->max);
+            si4735_setSeekAmSpacing(range->step);
         } else {
             si4735_setSeekFmLimits(range->min, range->max);
         }
@@ -241,10 +298,7 @@ static void radio_start_seek(uint8_t direction) {
         if (freq < range->min) { freq = range->min; }
         if (freq > range->max) { freq = range->max; }
         freq = range->min + (freq - range->min + range->step / 2u) / range->step * range->step;
-        if (freq != radio_freq) {
-            si4735_setFrequency(freq);
-            radio_wait_tune_complete();
-        }
+        if (freq != radio_freq) { radio_tune(freq); }
     }
     si4735_seekStation(direction, 1);
     radio_state = RADIO_SEEKING;
@@ -266,7 +320,9 @@ static void radio_finish_seek(bool found) {
     }
     if (radio_station_found) {
         /* After a failed seek the chip is still tuned to some frequency */
-        radio_format_freq(radio_info, sizeof(radio_info), "", radio_freq);
+        const char* prefix = "";
+        if (radio_is_ssb()) { prefix = (radio_am_mode == RADIO_MODE_LSB) ? "LSB " : "USB "; }
+        radio_format_freq(radio_info, sizeof(radio_info), prefix, radio_freq);
         radio_update_title();
     } else {
         snprintf(radio_info, sizeof(radio_info), "%s: no station", radio_band_name());
@@ -428,12 +484,14 @@ void radio_screen_handle(void) {
     }
 }
 
+static void radio_seek_or_step(bool up);
+
 void radio_screen_seek_next(void) {
-    if (radio_state == RADIO_LISTENING) { radio_start_seek(SEEK_UP); }
+    if (radio_state == RADIO_LISTENING) { radio_seek_or_step(true); }
 }
 
 void radio_screen_seek_prev(void) {
-    if (radio_state == RADIO_LISTENING) { radio_start_seek(SEEK_DOWN); }
+    if (radio_state == RADIO_LISTENING) { radio_seek_or_step(false); }
 }
 
 /* A tune is not accepted reliably while a seek is running */
@@ -456,16 +514,69 @@ static void radio_setup_fm(void) {
 }
 
 static void radio_setup_am(void) {
-    si4735_setAM(RADIO_LW_MIN_FREQ, RADIO_MW_TUNE_MAX,
+    si4735_setAM(RADIO_LW_MIN_FREQ, RADIO_AM_TUNE_MAX,
                  RADIO_MW_MIN_FREQ, RADIO_AM_STEP);
     si4735_setAvcAmMaxGain(RADIO_AM_MAX_GAIN);
     si4735_setTuneFrequencyFast(0);     /* a fast tune doesn't measure the signal */
-    /* 0: matched to the antenna automatically (the driver sets 1, the minimum) */
-    si4735_setTuneFrequencyAntennaCapacitor(0);
-    radio_wait_tune_complete();
-    si4735_setSeekAmSpacing(RADIO_AM_STEP);
     si4735_setSeekAmRssiThreshold(RADIO_AM_SEEK_RSSI_MIN);
     si4735_setSeekAmSNRThreshold(RADIO_AM_SEEK_SNR_MIN);
+}
+
+/* Read the patch file. Without download only check it, so a wrong file doesn't
+   stop the radio that is playing. */
+static bool radio_read_patch(bool download) {
+    uint8_t data[16 * RADIO_PATCH_LINE];
+    int32_t total = 0;
+    bool ok = false;
+
+    SYS_FS_HANDLE file = SYS_FS_FileOpen(SSB_PATCH_PATH, SYS_FS_FILE_OPEN_READ);
+    if (file == SYS_FS_HANDLE_INVALID) {
+        SYS_CONSOLE_PRINT("Radio: no SSB patch, can't open %s\r\n", SSB_PATCH_PATH);
+        return false;
+    }
+    while (true) {
+        size_t len = SYS_FS_FileRead(file, data, sizeof(data));
+        if (len == 0) {
+            ok = (total > 0);
+            break;
+        }
+        if (len > sizeof(data) || len % RADIO_PATCH_LINE != 0) { break; }   /* error or wrong length */
+        total += len;
+        if (total > RADIO_PATCH_MAX_SIZE) { break; }
+
+        size_t line = 0;
+        while (line < len && (data[line] == 0x15 || data[line] == 0x16)) { line += RADIO_PATCH_LINE; }
+        if (line < len) { break; }
+        if (download && !si4735_downloadPatch(data, (uint16_t)len)) { break; }
+        WDT_Clear();
+    }
+    SYS_FS_FileClose(file);
+    if (!ok) { SYS_CONSOLE_PRINT("Radio: SSB patch is damaged or can't be loaded\r\n"); }
+    return ok;
+}
+
+/* The order is the same as in the original library. The patch is lost when the
+   chip is powered down. */
+static bool radio_setup_ssb(void) {
+    si4735_queryLibraryId();
+    si4735_patchPowerUp();
+    WDT_Clear();
+    hal_delay_ms(50);
+    if (!radio_read_patch(true)) { return false; }
+
+    si4735_setSSB(RADIO_LW_MIN_FREQ, RADIO_AM_TUNE_MAX, RADIO_LSB_START_FREQ / 100u, 1,
+                  radio_am_mode == RADIO_MODE_LSB ? LSB_MODE : USB_MODE);
+    WDT_Clear();
+    /* After setSSB(), because the driver ignores it if FM was used before.
+       Low pass filter, AVC on, no soft mute by RSSI, AFC off. */
+    si4735_setSSBConfig(RADIO_SSB_BANDWIDTH, 1, 0, 1, 0, 1);
+    hal_delay_ms(25);
+    si4735_setAvcAmMaxGain(RADIO_AM_MAX_GAIN);
+    si4735_setSsbSoftMuteMaxAttenuation(0);
+    si4735_getFirmware();
+    SYS_CONSOLE_PRINT("Radio: SSB patch loaded, id %02X%02X\r\n",
+        (unsigned)si4735_getFirmwarePATCHH(), (unsigned)si4735_getFirmwarePATCHL());
+    return si4735_isResponding();
 }
 
 /* Set up the chip for the band. It has to be powered up again to change it. */
@@ -475,38 +586,58 @@ static void radio_power_up(radio_band_t band) {
     radio_state = RADIO_OFF;            /* a seek ends together with the old mode */
     radio_band = band;
     radio_seek_range = NULL;
+    radio_wire_antenna = -1;
+    radio_ssb_loaded = false;
+    radio_offset = 0;
     /* The driver default (10 ms) is too short for the crystal; this
-       applies to all power-ups below (setup and setFM/setAM). */
+       applies to all power-ups below (setup and setFM/setAM/setSSB). */
     si4735_setMaxDelayPowerUp(RADIO_XTAL_STARTUP_MS);
     if (first_time) {
         si4735_setup(0, (band == RADIO_BAND_AM) ? POWER_UP_AM : POWER_UP_FM);
         WDT_Clear();
-    }
-    if (band == RADIO_BAND_AM) { radio_setup_am(); }
-    else { radio_setup_fm(); }
-    si4735_setVolume(RADIO_SI4735_VOLUME);
-    WDT_Clear();
-
-    radio_powered = si4735_isResponding();
-    if (radio_powered && first_time) {
         si4735_getFirmware();
         SYS_CONSOLE_PRINT("Radio: GET_REV PN=0x%02X FW %c.%c rev %c\r\n",
             (unsigned)si4735_getFirmwarePN(),
             si4735_getFirmwareFWMAJOR(), si4735_getFirmwareFWMINOR(),
             si4735_getFirmwareCHIPREV());
     }
+    /* Every command to a dead chip takes a timeout, all of them together would
+       be too long for the watchdog */
+    radio_powered = !first_time || si4735_isResponding();
+    if (!radio_powered) { return; }
+
+    if (radio_is_ssb()) {
+        radio_ssb_loaded = radio_setup_ssb();
+        if (!radio_ssb_loaded) {
+            /* The chip is in an unknown state: reset it and go back to AM */
+            radio_am_mode = RADIO_MODE_AM;
+            si4735_setup(0, POWER_UP_AM);
+            WDT_Clear();
+            radio_powered = si4735_isResponding();
+            if (!radio_powered) { return; }
+        }
+    }
+    if (band == RADIO_BAND_FM) { radio_setup_fm(); }
+    else if (!radio_ssb_loaded) { radio_setup_am(); }
+    si4735_setVolume(RADIO_SI4735_VOLUME);
+    WDT_Clear();
+
+    radio_powered = si4735_isResponding();
 }
 
 /* Power up, enter radio mode and show the screen. False if the chip is dead. */
 static bool radio_prepare(radio_band_t band) {
     radio_held = false;
-    if (!radio_powered || radio_band != band) { radio_power_up(band); }
+    if (!radio_powered || radio_band != band ||
+        (band == RADIO_BAND_AM && radio_ssb_loaded != (radio_am_mode != RADIO_MODE_AM))) {
+        radio_power_up(band);
+    }
 
     /* Not needed when only the band is changed */
     if (!VS1053_isLineInActive()) { VS1053_startLineInPassthrough(); }
     radio_station_found = false;
-    radio_format_freq(radio_info, sizeof(radio_info),
-                      band == RADIO_BAND_AM ? "Seek AM " : "Seek FM ", 0);
+    if (radio_is_ssb()) { snprintf(radio_info, sizeof(radio_info), "%s", radio_band_name()); }
+    else { radio_format_freq(radio_info, sizeof(radio_info), band == RADIO_BAND_AM ? "Seek AM " : "Seek FM ", 0); }
     radio_clear_reception();
     ui_switch_state(UI_HANDLE_RADIO_SCREEN);
 
@@ -519,6 +650,44 @@ static bool radio_prepare(radio_band_t band) {
     return true;
 }
 
+/* In 10 Hz units, 0 if reading it has failed */
+static uint32_t radio_get_am_freq(void) {
+    if (radio_freq == 0) { return 0; }
+    return radio_freq * 100u + (radio_is_ssb() ? radio_offset / 10 : 0);
+}
+
+/* The radio must be on. FM in 10 kHz units, AM in 10 Hz units, already checked. */
+static void radio_tune_manually(uint32_t freq) {
+    if (radio_band == RADIO_BAND_AM) {
+        uint32_t khz = (freq + 50u) / 100u;
+        radio_offset = 0;
+        if (radio_is_ssb()) {
+            /* The chip tunes to whole kHz, the rest is up to its beat oscillator,
+               which works in the opposite direction */
+            radio_ssb_freq = freq;
+            radio_offset = (int16_t)(((int32_t)freq - (int32_t)(khz * 100u)) * 10);
+            si4735_setSSBSideband(radio_am_mode == RADIO_MODE_LSB ? LSB_MODE : USB_MODE);
+            si4735_setSSBBfo(-radio_offset);
+        }
+        freq = khz;
+    }
+    if (!radio_tune((uint16_t)freq)) {
+        SYS_CONSOLE_PRINT("Radio: tune did not complete\r\n");
+    }
+    radio_clear_reception();
+    /* The user has chosen this frequency, whatever the reception is */
+    radio_finish_seek(true);
+}
+
+static void radio_seek_or_step(bool up) {
+    if (!radio_is_ssb()) {
+        radio_start_seek(up ? SEEK_UP : SEEK_DOWN);
+        return;
+    }
+    uint32_t freq = radio_ssb_freq + (up ? RADIO_SSB_STEP : -RADIO_SSB_STEP);
+    if (freq >= RADIO_LW_MIN_FREQ * 100u && freq <= RADIO_AM_TUNE_MAX * 100u) { radio_tune_manually(freq); }
+}
+
 /* Power up the Si4735 (first time and after changing the band), route its
    output (VS1053 LINE1/LINE2) to the headphones/line out and seek to the first
    station. Leaving radio mode happens inside the VS1053 driver as soon as a
@@ -526,10 +695,17 @@ static bool radio_prepare(radio_band_t band) {
 void radio_screen_start_band(radio_band_t band) {
     if (!radio_prepare(band)) { return; }
 
+    /* No seek in SSB. If the patch couldn't be loaded, the mode is AM now. */
+    if (radio_is_ssb()) {
+        uint32_t freq = radio_ssb_freq;
+        if (freq == 0) { freq = (radio_am_mode == RADIO_MODE_LSB) ? RADIO_LSB_START_FREQ : RADIO_USB_START_FREQ; }
+        radio_tune_manually(freq);
+        return;
+    }
+
     /* Tune to the top of the band, so the seek up wraps to its beginning */
     radio_freq = (band == RADIO_BAND_AM) ? RADIO_MW_MAX_FREQ : RADIO_FM_MAX_FREQ;
-    si4735_setFrequency(radio_freq);
-    if (!radio_wait_tune_complete()) {
+    if (!radio_tune(radio_freq)) {
         SYS_CONSOLE_PRINT("Radio: tune to band top did not complete\r\n");
     }
     radio_start_seek(SEEK_UP);
@@ -545,35 +721,52 @@ void radio_screen_remote_seek(radio_band_t band, bool up) {
     } else if (radio_state == RADIO_LISTENING) {
         /* A menu may be open; the screen also has to be shown for the seek to be followed */
         ui_switch_state(UI_HANDLE_RADIO_SCREEN);
-        radio_start_seek(up ? SEEK_UP : SEEK_DOWN);
+        radio_seek_or_step(up);
     }
 }
 
-bool radio_screen_remote_tune(radio_band_t band, uint16_t freq) {
+bool radio_screen_remote_tune(radio_band_t band, uint32_t freq) {
     if (band == RADIO_BAND_FM) {
-        freq = (uint16_t)((freq + RADIO_FM_STEP / 2u) / RADIO_FM_STEP * RADIO_FM_STEP);
+        freq = (freq + RADIO_FM_STEP / 2u) / RADIO_FM_STEP * RADIO_FM_STEP;
+        if (freq > UINT16_MAX || !radio_freq_in_band(band, (uint16_t)freq)) { return false; }
+    } else if (freq < RADIO_LW_MIN_FREQ * 100u || freq > RADIO_AM_TUNE_MAX * 100u) {
+        return false;
     }
-    if (!radio_freq_in_band(band, freq)) { return false; }
 
-    if (!radio_screen_is_on(band)) {
+    if (!radio_screen_is_on(band) ||
+        (band == RADIO_BAND_AM && radio_ssb_loaded != (radio_am_mode != RADIO_MODE_AM))) {
         if (!radio_prepare(band)) { return true; }
     } else {
         ui_switch_state(UI_HANDLE_RADIO_SCREEN);
         radio_cancel_seek();
     }
-    si4735_setFrequency(freq);
-    if (!radio_wait_tune_complete()) {
-        SYS_CONSOLE_PRINT("Radio: tune did not complete\r\n");
-    }
-    radio_clear_reception();
-    /* The user has chosen this frequency, whatever the reception is */
-    radio_finish_seek(true);
+    radio_tune_manually(freq);
     return true;
 }
 
-uint16_t radio_screen_get_frequency(void) {
+bool radio_screen_set_am_mode(radio_am_mode_t mode) {
+    if (mode == radio_am_mode) { return true; }
+    /* Loading may still fail, the radio goes back to AM then */
+    if (mode != RADIO_MODE_AM && !radio_ssb_loaded && !radio_read_patch(false)) { return false; }
+
+    if (!radio_screen_is_on(RADIO_BAND_AM)) {
+        radio_am_mode = mode;
+        return true;
+    }
+    uint32_t freq = radio_get_am_freq();    /* depends on the mode */
+    radio_am_mode = mode;
+    if (freq != 0) { radio_screen_remote_tune(RADIO_BAND_AM, freq); }
+    else { radio_screen_start_band(RADIO_BAND_AM); }
+    return true;
+}
+
+radio_am_mode_t radio_screen_get_am_mode(void) {
+    return radio_am_mode;
+}
+
+uint32_t radio_screen_get_frequency(void) {
     if (!VS1053_isLineInActive() || radio_state == RADIO_OFF || !radio_station_found) { return 0; }
-    return radio_freq;
+    return (radio_band == RADIO_BAND_AM) ? radio_get_am_freq() : radio_freq;
 }
 
 void radio_screen_hold(const char* info, const char* signal) {

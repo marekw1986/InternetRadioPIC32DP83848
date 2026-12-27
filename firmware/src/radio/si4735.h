@@ -1041,6 +1041,12 @@ void si4735_setSSBConfig(uint8_t AUDIOBW, uint8_t SBCUTFLT,
 void si4735_setSSBMode(uint8_t usblsb);
 
 /**
+ * Select the sideband (LSB_MODE, USB_MODE) used by the next si4735_setFrequency().
+ * Only when the chip is in SSB mode already.
+ */
+void si4735_setSSBSideband(uint8_t usblsb);
+
+/**
  * Switch to SSB mode and set band limits.
  * @param usblsb  LSB_MODE (1) or USB_MODE (2)
  */

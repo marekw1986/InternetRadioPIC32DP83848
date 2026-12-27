@@ -284,6 +284,7 @@ void si4735_setPowerUp(uint8_t CTSIEN, uint8_t GPO2OEN, uint8_t PATCH,
     }
     currentFrequencyParams.arg.FAST    = 1;
     currentFrequencyParams.arg.DUMMY1  = 0;
+    currentFrequencyParams.arg.USBLSB  = 0;     /* may be left by SSB */
     currentFrequencyParams.arg.ANTCAPH = 0;
     currentFrequencyParams.arg.ANTCAPL = 1;
 }
@@ -1812,6 +1813,11 @@ void si4735_setSSBMode(uint8_t usblsb)
     lastMode         = SSB_CURRENT_MODE;
 }
 
+void si4735_setSSBSideband(uint8_t usblsb)
+{
+    if (lastMode == SSB_CURRENT_MODE) currentSsbStatus = usblsb;
+}
+
 void si4735_setSSB(uint16_t fromFreq, uint16_t toFreq,
                    uint16_t initialFreq, uint16_t step, uint8_t usblsb)
 {
@@ -1902,7 +1908,7 @@ bool si4735_downloadPatch(const uint8_t *ssb_patch_content,
             content = ssb_patch_content[i + offset];
             hal_i2c_write(content);
         }
-        hal_i2c_end_transmission();
+        if (hal_i2c_end_transmission() != 0) return false;
         hal_delay_us(MIN_DELAY_WAIT_SEND_LOOP);
     }
     hal_delay_us(250);
