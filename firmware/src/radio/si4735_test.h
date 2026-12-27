@@ -28,6 +28,23 @@ extern "C" {
  */
 bool si4735_comms_test(void);
 
+/**
+ * @brief AM reception test, controlled from the serial console.
+ *
+ * @details Commands:
+ *   amscan       - measure every 9 kHz channel of the long and medium wave,
+ *                  list the stations found and tune to the best one
+ *   amtune <kHz> - listen to a frequency, 153..279 or 520..1710
+ *
+ * The LCD shows signal strength of the tuned station, which helps to set the
+ * antenna. The test ends when anything else is played or stopped.
+ *
+ * si4735_am_test_init() registers the commands. si4735_am_test_handle() has to
+ * be called periodically from the task that runs the player and the UI.
+ */
+void si4735_am_test_init(void);
+void si4735_am_test_handle(void);
+
 #ifdef __cplusplus
 }
 #endif

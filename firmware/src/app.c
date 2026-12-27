@@ -276,6 +276,7 @@ void APP_Tasks ( void )
                 //TCP/IP stack is ready
                 HTTP_APP_Initialize();
                 mqtt_ha_init();
+                si4735_am_test_init();
                 appData.state = APP_STATE_INIT_FINALIZE;
             }
             break;
@@ -297,6 +298,7 @@ void APP_Tasks ( void )
             VS1053_handle();   
             ui_handle();
             mqtt_ha_handle();
+            si4735_am_test_handle();
             break;
         }
 

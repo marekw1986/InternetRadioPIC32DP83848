@@ -20,6 +20,17 @@ Home Assistant discovers the "Internet Radio" device on its own (MQTT integratio
 Station names come from `radio.txt` and should be unique. The list in Home Assistant is updated when the
 radio connects to the broker, so restart the radio after changing the file.
 
+### FM and AM radio
+
+FM can be tuned from 64 to 108 MHz. Seeking covers 87.5-108 MHz, or 64-108 MHz when it starts below 87.5 MHz.
+The Si4732 can't receive anything above 108 MHz, so the airband and the 2 m amateur band aren't available.
+
+AM covers long wave (153-279 kHz) and medium wave (520-1710 kHz, 9 kHz channels for seeking). It needs a ferrite
+or loop antenna connected to X2 of the tuner board. The seek buttons work in the band that is on.
+AM can be started only from Home Assistant or with the `amtune` console command, there is no menu item on the LCD.
+
+Console commands `amscan` and `amtune <kHz>` help to check the reception and to set the antenna.
+
 ### Announcements
 
 The radio can interrupt what it is playing, play an audio file (e.g. text to speech) once and go back.
@@ -30,7 +41,7 @@ entity. The address can be preceded by volume (1-100), used only for the announc
 80 http://192.168.1.10:8123/local/doorbell.mp3
 ```
 
-Only `http://` is supported, up to 255 characters. Streams and FM radio are started again afterwards, MP3 and AAC files
+Only `http://` is supported, up to 255 characters. Streams and radio are started again afterwards, MP3 and AAC files
 continue from the same place, other files start from the beginning.
 
 To speak a text, add this to `configuration.yaml` (the token is created in the Home Assistant user

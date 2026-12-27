@@ -86,7 +86,7 @@ bool VS1053_send_path_cmd_thread_safe(uint8_t cmd, const char* path);
    go back. Volume 1..100, 0 means the current one. */
 bool VS1053_send_announcement_thread_safe(const char* url, uint8_t volume);
 bool VS1053_isAnnouncing(void);     // playback is interrupted by an announcement
-bool VS1053_isRadioInterrupted(void);   // FM radio will be back after the announcement
+bool VS1053_isRadioInterrupted(void);   // FM or AM radio will be back after the announcement
 const char* VS1053_get_state_description(void);
 void VS1053B_apply_patch(void);
 void VS1053_startLineInPassthrough(void);

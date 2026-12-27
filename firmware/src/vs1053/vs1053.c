@@ -64,6 +64,9 @@ static bool interrupted = false;
 static resume_t resume_what = RESUME_NOTHING;
 static uint16_t resume_stream_id;
 static uint16_t resume_frequency;               /* 0: seek the first station */
+#ifdef USE_LCD_UI
+static radio_band_t resume_band;
+#endif
 static int32_t resume_position;
 static bool file_can_be_resumed = false;        /* decoder can start in the middle of the current file */
 static uint8_t announcement_volume = 0;         /* 0: don't change */
@@ -641,6 +644,7 @@ static void interrupt_playback(void) {
         resume_what = RESUME_RADIO;
         #ifdef USE_LCD_UI
         resume_frequency = radio_screen_get_frequency();
+        resume_band = radio_screen_get_band();
         #endif
         VS1053_stopLineInPassthrough();
     }
@@ -697,7 +701,7 @@ static void resume_playback(void) {
             break;
         case RESUME_RADIO:
             #ifdef USE_LCD_UI
-            if (resume_frequency == 0 || !radio_screen_remote_tune(resume_frequency)) { radio_screen_start(); }
+            if (resume_frequency == 0 || !radio_screen_remote_tune(resume_band, resume_frequency)) { radio_screen_start_band(resume_band); }
             #endif
             break;
         default:
