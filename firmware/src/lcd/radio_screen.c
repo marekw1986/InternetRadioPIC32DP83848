@@ -281,6 +281,10 @@ static bool radio_tune(uint16_t freq) {
  * radio_handle_seek(), so the UI stays responsive.
  */
 static void radio_start_seek(uint8_t direction) {
+    if (!si4735_waitToSend()) {         /* see radio_power_up() */
+        radio_fail();
+        return;
+    }
     const radio_range_t* range = radio_get_range(radio_freq);
 
     if (range != radio_seek_range) {
@@ -627,6 +631,8 @@ static void radio_power_up(radio_band_t band) {
 
 /* Power up, enter radio mode and show the screen. False if the chip is dead. */
 static bool radio_prepare(radio_band_t band) {
+    /* It may have stopped answering when it was not used: start from scratch */
+    if (radio_powered && !si4735_waitToSend()) { radio_powered = false; }
     radio_held = false;
     if (!radio_powered || radio_band != band ||
         (band == RADIO_BAND_AM && radio_ssb_loaded != (radio_am_mode != RADIO_MODE_AM))) {
@@ -658,6 +664,10 @@ static uint32_t radio_get_am_freq(void) {
 
 /* The radio must be on. FM in 10 kHz units, AM in 10 Hz units, already checked. */
 static void radio_tune_manually(uint32_t freq) {
+    if (!si4735_waitToSend()) {         /* see radio_power_up() */
+        radio_fail();
+        return;
+    }
     if (radio_band == RADIO_BAND_AM) {
         uint32_t khz = (freq + 50u) / 100u;
         radio_offset = 0;
@@ -738,7 +748,7 @@ bool radio_screen_remote_tune(radio_band_t band, uint32_t freq) {
         if (!radio_prepare(band)) { return true; }
     } else {
         ui_switch_state(UI_HANDLE_RADIO_SCREEN);
-        radio_cancel_seek();
+        if (si4735_waitToSend()) { radio_cancel_seek(); }
     }
     radio_tune_manually(freq);
     return true;
