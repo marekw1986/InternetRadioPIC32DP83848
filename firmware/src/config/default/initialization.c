@@ -712,6 +712,12 @@ const SYS_FS_MEDIA_MOUNT_DATA sysfsMountTable[SYS_FS_VOLUME_NUMBER] =
         .mediaType = SYS_FS_MEDIA_TYPE_IDX1,
         .fsType   = SYS_FS_TYPE_IDX1
     },
+    {
+        .mountName = SYS_FS_MEDIA_IDX2_MOUNT_NAME_VOLUME_IDX0,
+        .devName   = SYS_FS_MEDIA_IDX2_DEVICE_NAME_VOLUME_IDX0,
+        .mediaType = SYS_FS_MEDIA_TYPE_IDX2,
+        .fsType   = SYS_FS_TYPE_IDX2
+    },
 };
 
 

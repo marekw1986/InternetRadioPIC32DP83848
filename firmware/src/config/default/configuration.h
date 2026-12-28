@@ -113,15 +113,15 @@ extern "C" {
 
 /* File System Service Configuration */
 
-#define SYS_FS_MEDIA_NUMBER               2
-#define SYS_FS_VOLUME_NUMBER              2
+#define SYS_FS_MEDIA_NUMBER               3
+#define SYS_FS_VOLUME_NUMBER              3
 
 #define SYS_FS_AUTOMOUNT_ENABLE           true
 #define SYS_FS_CLIENT_NUMBER              1
 #define SYS_FS_MAX_FILES                  10
 #define SYS_FS_MAX_FILE_SYSTEM_TYPE       1
 #define SYS_FS_MEDIA_MAX_BLOCK_SIZE       512
-#define SYS_FS_MEDIA_MANAGER_BUFFER_SIZE  2048
+#define SYS_FS_MEDIA_MANAGER_BUFFER_SIZE  512
 #define SYS_FS_USE_LFN                    1
 #define SYS_FS_FILE_NAME_LEN              255
 #define SYS_FS_CWD_STRING_LEN             1024
@@ -149,6 +149,12 @@ extern "C" {
 					
 #define SYS_FS_MEDIA_IDX1_MOUNT_NAME_VOLUME_IDX0 			"/mnt/myDrive1"
 #define SYS_FS_MEDIA_IDX1_DEVICE_NAME_VOLUME_IDX0			"/dev/sda1"
+
+#define SYS_FS_MEDIA_TYPE_IDX2 				SYS_FS_MEDIA_TYPE_SPIFLASH
+#define SYS_FS_TYPE_IDX2 					FAT
+
+#define SYS_FS_MEDIA_IDX2_MOUNT_NAME_VOLUME_IDX0 			"/mnt/myDrive2"
+#define SYS_FS_MEDIA_IDX2_DEVICE_NAME_VOLUME_IDX0			"/dev/mtda1"
 								
 
 #define SYS_CONSOLE_DEVICE_MAX_INSTANCES   			1
@@ -186,7 +192,7 @@ extern "C" {
 
 /* SPI Driver Instance 0 Configuration Options */
 #define DRV_SPI_INDEX_0                       0
-#define DRV_SPI_CLIENTS_NUMBER_IDX0           1
+#define DRV_SPI_CLIENTS_NUMBER_IDX0           2
 #define DRV_SPI_QUEUE_SIZE_IDX0               4
 
 /*** MIIM Driver Configuration ***/

@@ -29,7 +29,6 @@ typedef struct {
 extern "C" {
 #endif
 
-SYS_FS_RESULT FormatSpiFlashDisk (void);
 unsigned char BcdToByte(unsigned char bcd);
 unsigned char ByteToBcd(unsigned char i);
 //unsigned char StringToMACAddress(BYTE* str, MAC_ADDR* MACAddress);

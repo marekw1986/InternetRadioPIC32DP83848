@@ -36,6 +36,7 @@ extern "C" {
 // *****************************************************************************
 
 #define USE_LCD_UI
+#define FLASH_MOUNT_NAME SYS_FS_MEDIA_IDX2_MOUNT_NAME_VOLUME_IDX0
 #define STREAM_LIST_PATH "/mnt/myDrive1/radio.txt"
 // Outside of the directory served by HTTP server, as it contains a password
 #define MQTT_CONFIG_PATH "/mnt/myDrive1/mqtt.txt"

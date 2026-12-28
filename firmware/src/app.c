@@ -51,6 +51,8 @@
 #include "common.h"
 #include "stream_list.h"
 #include "mqtt/mqtt_ha.h"
+#include "flash/sst25.h"
+#include "flash/flash_cmd.h"
 
 // *****************************************************************************
 // *****************************************************************************
@@ -108,12 +110,18 @@ APP_DATA appData;
     See prototype in app.h.
  */
 
+void APP_SYSFSEventHandler(SYS_FS_EVENT event, void *mountName, uintptr_t context);
+
 void APP_Initialize ( void )
 {
     /* Place the App state machine in its initial state. */
     appData.state = APP_STATE_INIT;
     appData.sdCardConnected = false;
     appData.usbDriveConnected = false;
+    /* The file system task mounts drives as soon as the scheduler starts */
+    SYS_FS_EventHandlerSet((void *)APP_SYSFSEventHandler, (uintptr_t)NULL);
+    sst25_init();
+    flash_cmd_init();
     /* TODO: Initialize your application's state machine and other
      * parameters.
      */
@@ -180,6 +188,19 @@ void APP_SYSFSEventHandler(SYS_FS_EVENT event, void *mountName, uintptr_t contex
             {
                 appData.usbDriveConnected = true;
             }
+
+            else if(0 == strcmp((const char *)mountName, FLASH_MOUNT_NAME))
+            {
+                SYS_CONSOLE_PRINT("SPI flash mounted\r\n");
+            }
+            break;
+
+        case SYS_FS_EVENT_MOUNT_WITH_NO_FILESYSTEM:
+
+            if(0 == strcmp((const char *)mountName, FLASH_MOUNT_NAME))
+            {
+                SYS_CONSOLE_PRINT("SPI flash is not formatted, use flashformat command\r\n");
+            }
             break;
 
         case SYS_FS_EVENT_UNMOUNT:
@@ -233,7 +254,6 @@ void APP_Tasks ( void )
 //            si4735_comms_test();
             si4735_init();
             vTaskDelay(100);
-            SYS_FS_EventHandlerSet((void *)APP_SYSFSEventHandler, (uintptr_t)NULL);
             USB_HOST_EventHandlerSet(APP_USBHostEventHandler, 0);            
             USB_HOST_BusEnable(0);            
             appData.state = APP_STATE_USB_HOST_WAIT_INIT;

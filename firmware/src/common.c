@@ -19,15 +19,6 @@ int time_zone = -120;
 static volatile uint32_t milliseconds = 0;
 static volatile uint32_t upt = 0;
 
-SYS_FS_RESULT FormatSpiFlashDisk (void) {
-    SYS_FS_RESULT res;
-    SYS_FS_FORMAT_PARAM opt;
-    res = SYS_FS_DriveFormat("/dev/mtda1", &opt, NULL, 0);  //TO DO POPRAWY
-    if (res == SYS_FS_RES_FAILURE) {SYS_CONSOLE_PRINT("SYS_FS_DriveFormat error code: %i\r\n", res);}
-    else {SYS_CONSOLE_PRINT("SYS_FS_DriveFormat OK\r\n");}
-    return res;
-}
-
 void AppDP83848ResetFunction(const struct DRV_ETHPHY_OBJECT_BASE_TYPE* pBaseObj, DRV_HANDLE handle) {
     SYS_CONSOLE_PRINT("Reseting PHY\r\n");
     DP_RST_Clear();

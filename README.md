@@ -1,5 +1,16 @@
 # InternetRadioPIC32DP83848
 
+## Drives
+
+| Drive | Mounted as | LCD menu | WebUI |
+|---|---|---|---|
+| SD card | `/mnt/myDrive0` | SD | `1:` |
+| USB drive | `/mnt/myDrive1` | USB (`music` directory) | `2:` |
+| SPI flash SST25VF016B (2 MB) | `/mnt/myDrive2` | - | - |
+
+The SPI flash has to be formatted once with the `flashformat` console command, which erases all its content.
+`flashcopy <path>` copies a file to it, e.g. `flashcopy /mnt/myDrive1/music/bell.mp3`. The path can't contain spaces.
+
 ## Home Assistant (MQTT)
 
 Create `mqtt.txt` in the root directory of the USB drive (next to `radio.txt`) and restart the radio:
