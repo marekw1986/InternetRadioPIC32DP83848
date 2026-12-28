@@ -38,13 +38,8 @@ Console commands `amscan` and `amtune <kHz>` help to check long and medium wave 
 change the frequency by 100 Hz. Amateurs use LSB below 10 MHz and USB above.
 
 The Si4732-A10 and Si4735-D60 need a patch for SSB, loaded each time SSB is turned on, which takes a few seconds.
-The patch isn't a part of this project, because its license is not known. To use SSB:
-
-1. Download `patch_full.h` from the `src` directory of the [SI4735 Arduino library](https://github.com/pu2clr/SI4735).
-2. Convert it: `python3 tools/ssb_patch.py patch_full.h ssb_patch.bin`
-3. Copy `ssb_patch.bin` to the drive, next to `mqtt.txt`.
-
-Without this file only AM can be selected.
+It is compiled into the firmware from `firmware/src/radio/patch_full.h`, which comes from the
+[SI4735 Arduino library](https://github.com/pu2clr/SI4735). The patch was published by Vadim Afonkin.
 
 ### Announcements
 

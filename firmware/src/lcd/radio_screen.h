@@ -33,8 +33,8 @@ void radio_screen_remote_seek(radio_band_t band, bool up);
 bool radio_screen_remote_tune(radio_band_t band, uint32_t freq);
 /* Tuned frequency in the units above, 0 if the radio is off or no station was found yet */
 uint32_t radio_screen_get_frequency(void);
-/* Modulation in the AM band. SSB needs a patch for the chip, read from SSB_PATCH_PATH.
-   False if there is no patch. If the AM band is off, the mode is used next time. */
+/* Modulation in the AM band. For SSB a patch is loaded into the chip, if it
+   fails, the radio goes back to AM. If the AM band is off, the mode is used next time. */
 bool radio_screen_set_am_mode(radio_am_mode_t mode);
 radio_am_mode_t radio_screen_get_am_mode(void);
 /* The current band, or the last one if the radio is off */

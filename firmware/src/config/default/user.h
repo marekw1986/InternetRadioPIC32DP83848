@@ -39,7 +39,6 @@ extern "C" {
 #define STREAM_LIST_PATH "/mnt/myDrive1/radio.txt"
 // Outside of the directory served by HTTP server, as it contains a password
 #define MQTT_CONFIG_PATH "/mnt/myDrive1/mqtt.txt"
-#define SSB_PATCH_PATH "/mnt/myDrive1/ssb_patch.bin"
 
 // Task-safe malloc/calloc/free (see common.c). configuration.h must use them for
 // TCPIP_HTTP_NET_MALLOC_FUNC/FREE_FUNC and TCPIP_STACK_MALLOC/CALLOC/FREE_FUNC:

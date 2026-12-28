@@ -11,7 +11,11 @@
 #include "../radio/si4735_hal.h"
 #include "../vs1053/mediainfo.h"
 #include "../vs1053/vs1053.h"
-#include "system/fs/sys_fs.h"
+
+/* SSB patch for Si4732-A10 and Si4735-D60, see the comment in the file */
+#define PROGMEM
+#include "../radio/patch_full.h"
+#undef PROGMEM
 
 /* FM, in 10 kHz units (10000 = 100.00 MHz). The chip can't receive anything
    outside of 64..108 MHz in FM mode. */
@@ -63,8 +67,7 @@
 #define RADIO_USB_START_FREQ   1420000u
 #define RADIO_SSB_STEP         10u
 #define RADIO_SSB_BANDWIDTH    2u       /* 3 kHz */
-#define RADIO_PATCH_LINE       8u       /* the patch consists of 8 byte commands */
-#define RADIO_PATCH_MAX_SIZE   32768
+#define RADIO_PATCH_CHUNK      128u     /* sent between watchdog resets, a multiple of 8 byte commands */
 
 #define RADIO_ROW_FREQ         1
 #define RADIO_ROW_SIGNAL       2        /* RadioText once received */
@@ -526,37 +529,19 @@ static void radio_setup_am(void) {
     si4735_setSeekAmSNRThreshold(RADIO_AM_SEEK_SNR_MIN);
 }
 
-/* Read the patch file. Without download only check it, so a wrong file doesn't
-   stop the radio that is playing. */
-static bool radio_read_patch(bool download) {
-    uint8_t data[16 * RADIO_PATCH_LINE];
-    int32_t total = 0;
-    bool ok = false;
+static bool radio_load_patch(void) {
+    const uint16_t size = sizeof(ssb_patch_content);
 
-    SYS_FS_HANDLE file = SYS_FS_FileOpen(SSB_PATCH_PATH, SYS_FS_FILE_OPEN_READ);
-    if (file == SYS_FS_HANDLE_INVALID) {
-        SYS_CONSOLE_PRINT("Radio: no SSB patch, can't open %s\r\n", SSB_PATCH_PATH);
-        return false;
-    }
-    while (true) {
-        size_t len = SYS_FS_FileRead(file, data, sizeof(data));
-        if (len == 0) {
-            ok = (total > 0);
-            break;
+    for (uint16_t pos = 0; pos < size; pos += RADIO_PATCH_CHUNK) {
+        uint16_t len = size - pos;
+        if (len > RADIO_PATCH_CHUNK) { len = RADIO_PATCH_CHUNK; }
+        if (!si4735_downloadPatch(&ssb_patch_content[pos], len)) {
+            SYS_CONSOLE_PRINT("Radio: SSB patch can't be loaded\r\n");
+            return false;
         }
-        if (len > sizeof(data) || len % RADIO_PATCH_LINE != 0) { break; }   /* error or wrong length */
-        total += len;
-        if (total > RADIO_PATCH_MAX_SIZE) { break; }
-
-        size_t line = 0;
-        while (line < len && (data[line] == 0x15 || data[line] == 0x16)) { line += RADIO_PATCH_LINE; }
-        if (line < len) { break; }
-        if (download && !si4735_downloadPatch(data, (uint16_t)len)) { break; }
         WDT_Clear();
     }
-    SYS_FS_FileClose(file);
-    if (!ok) { SYS_CONSOLE_PRINT("Radio: SSB patch is damaged or can't be loaded\r\n"); }
-    return ok;
+    return true;
 }
 
 /* The order is the same as in the original library. The patch is lost when the
@@ -566,7 +551,7 @@ static bool radio_setup_ssb(void) {
     si4735_patchPowerUp();
     WDT_Clear();
     hal_delay_ms(50);
-    if (!radio_read_patch(true)) { return false; }
+    if (!radio_load_patch()) { return false; }
 
     si4735_setSSB(RADIO_LW_MIN_FREQ, RADIO_AM_TUNE_MAX, RADIO_LSB_START_FREQ / 100u, 1,
                   radio_am_mode == RADIO_MODE_LSB ? LSB_MODE : USB_MODE);
@@ -756,8 +741,6 @@ bool radio_screen_remote_tune(radio_band_t band, uint32_t freq) {
 
 bool radio_screen_set_am_mode(radio_am_mode_t mode) {
     if (mode == radio_am_mode) { return true; }
-    /* Loading may still fail, the radio goes back to AM then */
-    if (mode != RADIO_MODE_AM && !radio_ssb_loaded && !radio_read_patch(false)) { return false; }
 
     if (!radio_screen_is_on(RADIO_BAND_AM)) {
         radio_am_mode = mode;
