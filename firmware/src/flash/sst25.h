@@ -1,6 +1,6 @@
 /*
- * SST25VF016B driver: 2 MB SPI flash connected to the same SPI (SPI4) as the
- * SD card, chip select on RA1 (FLASH_CS).
+ * Driver of SST25VF016B (2 MB) and SST25VF032B (4 MB): SPI flash connected to the
+ * same SPI (SPI4) as the SD card, chip select on RA1 (FLASH_CS).
  *
  * The flash is registered in the file system as /dev/mtda1, see the mount
  * table in initialization.c.
@@ -18,7 +18,6 @@ extern "C" {
 
 #define SST25_SECTOR_SIZE       512                 // sector of the file system
 #define SST25_ERASE_SIZE        4096                // smallest block that can be erased
-#define SST25_SIZE              (2UL * 1024 * 1024)
 
 /* Register the flash in the file system. Must be called before the scheduler
    is started. The chip is detected later, by the file system task. */

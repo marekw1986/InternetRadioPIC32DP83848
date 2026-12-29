@@ -32,6 +32,7 @@ static OSAL_MUTEX_DECLARE(mutex);           // DRV_SPI_Lock() doesn't distinguis
 static volatile bool transfer_done;
 static uint8_t attempts_left = DETECTION_ATTEMPTS;
 static bool detected = false;
+static uint32_t chip_size = 0;              // bytes, known when detected
 
 static SYS_MEDIA_EVENT_HANDLER event_handler = NULL;
 static uintptr_t event_context;
@@ -255,6 +256,14 @@ static bool write_sectors(uint32_t address, const uint8_t* data, uint32_t len) {
     return ret;
 }
 
+/* Both chips have the same commands. Returns 0 for any other one. */
+static uint32_t get_size(const uint8_t* id) {
+    if (id[0] != 0xBF || id[1] != 0x25) { return 0; }
+    if (id[2] == 0x41) { return 2UL * 1024 * 1024; }    // SST25VF016B
+    if (id[2] == 0x4A) { return 4UL * 1024 * 1024; }    // SST25VF032B
+    return 0;
+}
+
 static bool detect(void) {
     static const uint8_t cmd_id = CMD_JEDEC_ID;
     static const uint8_t cmd_unprotect[2] = {CMD_WRITE_STATUS, 0x00};
@@ -272,15 +281,17 @@ static bool detect(void) {
 
     if (!bus_lock()) { return false; }
     ret = command(&cmd_id, 1, id, sizeof(id));
-    if (ret && id[0] == 0xBF && id[1] == 0x25 && id[2] == 0x41) {
+    chip_size = ret ? get_size(id) : 0;
+    if (chip_size != 0) {
         /* All blocks are write protected after power up */
         ret = simple_command(CMD_WRITE_ENABLE) &&
               command(cmd_unprotect, sizeof(cmd_unprotect), NULL, 0) &&
               read_status(&status) && (status & STATUS_PROTECTION) == 0;
         if (!ret) { SYS_CONSOLE_PRINT("SPI flash: can't disable write protection\r\n"); }
+        else { SYS_CONSOLE_PRINT("SPI flash: %u MB\r\n", (unsigned int)(chip_size / (1024 * 1024))); }
     }
     else {
-        SYS_CONSOLE_PRINT("SPI flash: SST25VF016B not found, id %02X %02X %02X\r\n", id[0], id[1], id[2]);
+        SYS_CONSOLE_PRINT("SPI flash: not found, id %02X %02X %02X\r\n", id[0], id[1], id[2]);
         ret = false;
     }
     bus_unlock();
@@ -288,7 +299,7 @@ static bool detect(void) {
 }
 
 static bool range_valid(uint32_t address, uint32_t len) {
-    return detected && len <= SST25_SIZE && address <= SST25_SIZE - len;
+    return detected && len <= chip_size && address <= chip_size - len;
 }
 
 static bool lock(void) {
@@ -360,9 +371,9 @@ static bool media_is_attached(const DRV_HANDLE handle) {
 
 static SYS_MEDIA_GEOMETRY* media_geometry(const DRV_HANDLE handle) {
     static SYS_MEDIA_REGION_GEOMETRY regions[3] = {
-        {SST25_SECTOR_SIZE, SST25_SIZE / SST25_SECTOR_SIZE},    // read
-        {SST25_SECTOR_SIZE, SST25_SIZE / SST25_SECTOR_SIZE},    // write
-        {SST25_ERASE_SIZE, SST25_SIZE / SST25_ERASE_SIZE},      // erase
+        {.blockSize = SST25_SECTOR_SIZE},   // read
+        {.blockSize = SST25_SECTOR_SIZE},   // write
+        {.blockSize = SST25_ERASE_SIZE},    // erase
     };
     static SYS_MEDIA_GEOMETRY geometry = {
         .mediaProperty = (SYS_MEDIA_PROPERTY)(SYS_MEDIA_READ_IS_BLOCKING | SYS_MEDIA_WRITE_IS_BLOCKING),
@@ -371,6 +382,9 @@ static SYS_MEDIA_GEOMETRY* media_geometry(const DRV_HANDLE handle) {
         .numEraseRegions = 1,
         .geometryTable = regions,
     };
+    for (size_t i = 0; i < sizeof(regions)/sizeof(regions[0]); i++) {
+        regions[i].numBlocks = chip_size / regions[i].blockSize;
+    }
     return &geometry;
 }
 

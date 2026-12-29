@@ -6,7 +6,7 @@
 |---|---|---|---|
 | SD card | `/mnt/myDrive0` | SD | `1:` |
 | USB drive | `/mnt/myDrive1` | USB (`music` directory) | `2:` |
-| SPI flash SST25VF016B (2 MB) | `/mnt/myDrive2` | - | - |
+| SPI flash SST25VF016B (2 MB) or SST25VF032B (4 MB) | `/mnt/myDrive2` | - | - |
 
 The SPI flash has to be formatted once with the `flashformat` console command, which erases all its content.
 `flashcopy <path>` copies a file to it, e.g. `flashcopy /mnt/myDrive1/music/bell.mp3`. The path can't contain spaces.
