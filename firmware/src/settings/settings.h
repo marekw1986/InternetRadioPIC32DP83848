@@ -17,10 +17,14 @@
 extern "C" {
 #endif
 
+/* Longest prefix of MQTT topics. Buffers in mqtt_ha.c depend on it. */
+#define SETTINGS_MQTT_PREFIX_LEN    48
+
 typedef struct {
     char host[64];              // empty if MQTT is disabled
     char user[33];              // empty if login isn't required
     char password[65];
+    char prefix[SETTINGS_MQTT_PREFIX_LEN+1];    // of topics, without a slash at the beginning and end
     uint16_t port;
 } settings_mqtt_t;
 

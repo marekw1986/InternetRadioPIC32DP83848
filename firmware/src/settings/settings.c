@@ -12,6 +12,7 @@
 #define DEFAULT_TIMEZONE        60          // minutes
 #define DEFAULT_DST             true
 #define DEFAULT_MQTT_PORT       1883
+#define DEFAULT_MQTT_PREFIX     "etherplayer"
 
 typedef enum {
     NETWORK_IDLE = 0,
@@ -150,6 +151,27 @@ static bool read_network(const char* section, settings_t* s) {
     return ok;
 }
 
+/* Prefix of MQTT topics, e.g. home/livingroom. Slashes around it are removed. */
+static bool read_mqtt_prefix(const char* value, char* dst) {
+    static const char name[] = "mqtt.prefix";
+    char tmp[65];
+    const char* begin = tmp;
+
+    if (!json_get_string(value, tmp, sizeof(tmp))) { return wrong_value(name); }
+    while (*begin == '/') { begin++; }
+    size_t len = strlen(begin);
+    while (len > 0 && begin[len-1] == '/') { len--; }
+    /* Topics starting with $ are reserved for the broker */
+    if (len == 0 || len > SETTINGS_MQTT_PREFIX_LEN || *begin == '$') { return wrong_value(name); }
+    for (size_t i = 0; i < len; i++) {
+        /* Wildcards, and characters that would need escaping in discovery messages */
+        if (begin[i] < ' ' || begin[i] > '~' || strchr("+#\"\\", begin[i]) != NULL) { return wrong_value(name); }
+    }
+    memcpy(dst, begin, len);
+    dst[len] = '\0';
+    return true;
+}
+
 static bool read_mqtt(const char* section, settings_t* s) {
     json_iterator_t it;
     const char* value;
@@ -164,6 +186,7 @@ static bool read_mqtt(const char* section, settings_t* s) {
         if (strcmp(key, "host") == 0) { ok &= read_string(value, "mqtt.host", s->mqtt.host, sizeof(s->mqtt.host)); }
         else if (strcmp(key, "user") == 0) { ok &= read_string(value, "mqtt.user", s->mqtt.user, sizeof(s->mqtt.user)); }
         else if (strcmp(key, "password") == 0) { ok &= read_string(value, "mqtt.password", s->mqtt.password, sizeof(s->mqtt.password)); }
+        else if (strcmp(key, "prefix") == 0) { ok &= read_mqtt_prefix(value, s->mqtt.prefix); }
         else if (strcmp(key, "port") == 0) {
             if (json_get_hundredths(value, &number) && number % 100 == 0 && number >= 100 && number <= 6553500) {
                 s->mqtt.port = (uint16_t)(number / 100);
@@ -190,6 +213,7 @@ static void set_defaults(settings_t* s) {
     s->timezone = DEFAULT_TIMEZONE;
     s->dst = DEFAULT_DST;
     s->mqtt.port = DEFAULT_MQTT_PORT;
+    strcpy(s->mqtt.prefix, DEFAULT_MQTT_PREFIX);
 }
 
 /* Returns false if anything is wrong. Correct values are used also then. */
@@ -395,6 +419,7 @@ static void cmd_config(SYS_CMD_DEVICE_NODE* pCmdIO, int argc, char** argv) {
     SYS_CONSOLE_PRINT("MQTT: %s, port %d\r\n", settings.mqtt.host, settings.mqtt.port);
     SYS_CONSOLE_PRINT("MQTT user: %s, password: %s\r\n", settings.mqtt.user[0] ? settings.mqtt.user : "none",
                       settings.mqtt.password[0] ? "set" : "none");
+    SYS_CONSOLE_PRINT("MQTT prefix: %s\r\n", settings.mqtt.prefix);
 }
 
 static void cmd_config_reset(SYS_CMD_DEVICE_NODE* pCmdIO, int argc, char** argv) {

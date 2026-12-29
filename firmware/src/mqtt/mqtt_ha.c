@@ -1,19 +1,20 @@
 /*
  * Home Assistant integration over MQTT.
  *
- * Topics (<id> is "ep_" followed by the MAC address):
- *   etherplayer/<id>/status      "online"/"offline" (last will), retained
- *   etherplayer/<id>/state       player state as JSON, retained
- *   etherplayer/<id>/cmd/player  "stop", "next", "prev"
- *   etherplayer/<id>/cmd/volume  "1".."100"
- *   etherplayer/<id>/cmd/loop    "ON", "OFF"
- *   etherplayer/<id>/cmd/station name from radio.txt
- *   etherplayer/<id>/cmd/fm      "ON", "OFF", "up", "down" (seek in the band that is on)
- *   etherplayer/<id>/cmd/freq    "64.0".."108.0" (MHz)
- *   etherplayer/<id>/cmd/am      the same as fm
- *   etherplayer/<id>/cmd/am_freq "153".."30000" (kHz), hundredths are used in SSB
- *   etherplayer/<id>/cmd/am_mode "AM", "LSB", "USB"
- *   etherplayer/<id>/cmd/announce  http:// address of an audio file, optionally
+ * Topics (<prefix> is mqtt.prefix from config.json, "etherplayer" by default,
+ * <id> is "ep_" followed by the MAC address):
+ *   <prefix>/<id>/status      "online"/"offline" (last will), retained
+ *   <prefix>/<id>/state       player state as JSON, retained
+ *   <prefix>/<id>/cmd/player  "stop", "next", "prev"
+ *   <prefix>/<id>/cmd/volume  "1".."100"
+ *   <prefix>/<id>/cmd/loop    "ON", "OFF"
+ *   <prefix>/<id>/cmd/station name from radio.txt
+ *   <prefix>/<id>/cmd/fm      "ON", "OFF", "up", "down" (seek in the band that is on)
+ *   <prefix>/<id>/cmd/freq    "64.0".."108.0" (MHz)
+ *   <prefix>/<id>/cmd/am      the same as fm
+ *   <prefix>/<id>/cmd/am_freq "153".."30000" (kHz), hundredths are used in SSB
+ *   <prefix>/<id>/cmd/am_mode "AM", "LSB", "USB"
+ *   <prefix>/<id>/cmd/announce  http:// address of an audio file, optionally
  *                                preceded by volume: "80 http://..."
  *   homeassistant/<component>/<id>/<object>/config   discovery, retained
  *
@@ -45,10 +46,11 @@
 
 // Longer packets are sent in parts. Payload must fit the player state with all
 // texts at their maximum length and every character escaped.
-#define MQTT_HA_TX_BUF_SIZE         768
+// Subscriptions have to fit TX buffer: about 780 bytes with the longest prefix.
+#define MQTT_HA_TX_BUF_SIZE         832
 #define MQTT_HA_RX_BUF_SIZE         384
 #define MQTT_HA_PAYLOAD_SIZE        880
-#define MQTT_HA_TOPIC_SIZE          80
+#define MQTT_HA_TOPIC_SIZE          (SETTINGS_MQTT_PREFIX_LEN + 32)     // <prefix>/<id>/cmd/announce
 #define MQTT_HA_VALUE_SIZE          (4 + 255 + 1)   // announcement: volume and address
 // List of stations is allocated only while it is being sent
 #define MQTT_HA_STATIONS_MAX_SIZE   4096
@@ -340,9 +342,9 @@ static int publish_continue(void) {
 /* Write discovery message; extra is an additional part of JSON. Works like snprintf(). */
 static int print_discovery(char* dst, size_t dst_size, const mqtt_ha_entity_t* entity, const char* extra) {
     return snprintf(dst, dst_size,
-        "{\"~\":\"etherplayer/%s\",%s%s,\"uniq_id\":\"%s_%s\",\"avty_t\":\"~/status\","
+        "{\"~\":\"%s/%s\",%s%s,\"uniq_id\":\"%s_%s\",\"avty_t\":\"~/status\","
         "\"dev\":{\"ids\":[\"%s\"],\"name\":\"Internet Radio\",\"mdl\":\"EtherPlayer\"}}",
-        ha->id, entity->config, extra, ha->id, entity->object, ha->id);
+        ha->config->prefix, ha->id, entity->config, extra, ha->id, entity->object, ha->id);
 }
 
 /* Station name as content of a JSON string. The same form is used in the list, in
@@ -456,7 +458,7 @@ static void prepare_player_state(void) {
     bool has_station = (ha->station[0] != '\0');
     const char* quote = has_station ? "\"" : "";
 
-    snprintf(ha->topic, sizeof(ha->topic), "etherplayer/%s/state", ha->id);
+    snprintf(ha->topic, sizeof(ha->topic), "%s/%s/state", ha->config->prefix, ha->id);
     snprintf(ha->payload, sizeof(ha->payload),
         "{\"state\":\"%s\",\"volume\":%u,\"loop\":\"%s\",\"fm\":\"%s\",\"freq\":%s,\"am\":\"%s\",\"am_freq\":%s,\"am_mode\":\"%s\",\"station\":%s%s%s",
         get_player_state(), VS1053_getVolume(), VS1053_getLoop() ? "ON" : "OFF", fm ? "ON" : "OFF", fm_freq,
@@ -601,7 +603,7 @@ static int message_received(MqttClient* client, MqttMessage* message, byte msg_n
     // commands are old ones, they would be executed again after every reconnect.
     if (!msg_new || !msg_done || message->retain) { return MQTT_CODE_SUCCESS; }
 
-    // Only etherplayer/<id>/cmd/... topics are subscribed
+    // Only <prefix>/<id>/cmd/... topics are subscribed
     size_t command_len = 0;
     while (command_len < message->topic_name_len &&
            message->topic_name[message->topic_name_len - command_len - 1] != '/') { command_len++; }
@@ -655,7 +657,7 @@ static void prepare_client(void) {
     // Payload buffer isn't used until discovery, keep the topics there
     for (size_t i = 0; i < COMMANDS_NO; i++) {
         char* topic = &ha->payload[i * MQTT_HA_TOPIC_SIZE];
-        snprintf(topic, MQTT_HA_TOPIC_SIZE, "etherplayer/%s/cmd/%s", ha->id, commands[i]);
+        snprintf(topic, MQTT_HA_TOPIC_SIZE, "%s/%s/cmd/%s", ha->config->prefix, ha->id, commands[i]);
         ha->subscribe_topics[i].topic_filter = topic;
         ha->subscribe_topics[i].qos = MQTT_QOS_0;
     }
@@ -881,6 +883,6 @@ void mqtt_ha_init(void) {
         return;
     }
     snprintf(ha->id, sizeof(ha->id), "ep_%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    snprintf(ha->status_topic, sizeof(ha->status_topic), "etherplayer/%s/status", ha->id);
+    snprintf(ha->status_topic, sizeof(ha->status_topic), "%s/%s/status", ha->config->prefix, ha->id);
     set_state(MQTT_HA_WAIT_RETRY);      // gives DHCP some time
 }

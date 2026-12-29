@@ -56,7 +56,8 @@ Settings are kept in `config.json` in the main directory of the SPI flash. To se
     "host": "192.168.1.10",
     "port": 1883,
     "user": "radio",
-    "password": "secret"
+    "password": "secret",
+    "prefix": "home/livingroom"
   }
 }
 ```
@@ -77,6 +78,7 @@ Everything can be omitted, then the default value is used:
 | `mqtt.host` | none | Required in the `mqtt` section |
 | `mqtt.port` | `1883` | |
 | `mqtt.user`, `mqtt.password` | none | Omit them if the broker doesn't require login |
+| `mqtt.prefix` | `etherplayer` | Beginning of MQTT topics, see [Home Assistant](#home-assistant-mqtt) |
 
 A file on the SD card with any wrong value is ignored as a whole and the settings from the flash stay in use; the reason
 is printed on the serial console. A correct file on the card always replaces the one on the flash at startup, so remove
@@ -95,6 +97,12 @@ to the DNS server, `.local` names are not supported.
 
 Home Assistant discovers the "Internet Radio" device on its own (MQTT integration, default
 `homeassistant` discovery prefix).
+
+Topics of the radio are `<prefix>/<device id>/...`, where the device id is `ep_` and the MAC address, e.g.
+`home/livingroom/ep_aabbccddeeff/state`. Set `mqtt.prefix` to group devices, for example by location. It can have up to
+48 ASCII characters, without `+`, `#`, `"`, `\` and without `$` at the beginning; slashes around it are removed. The
+prefix doesn't change the discovery topics or the entities in Home Assistant. After changing it, the old retained
+`status` and `state` messages stay on the broker until they are deleted there.
 
 Station names come from `radio.txt` (see [Stations](#stations)) and should be unique. The list in Home Assistant is updated when the
 radio connects to the broker, so restart the radio after changing the file.
@@ -123,7 +131,7 @@ It is compiled into the firmware from `firmware/src/radio/patch_full.h`, which c
 ### Announcements
 
 The radio can interrupt what it is playing, play an audio file (e.g. text to speech) once and go back.
-Send its address to `etherplayer/<device id>/cmd/announce`, or as a message to the "Announcement" notify
+Send its address to `<prefix>/<device id>/cmd/announce`, or as a message to the "Announcement" notify
 entity. The address can be preceded by volume (1-100), used only for the announcement:
 
 ```
