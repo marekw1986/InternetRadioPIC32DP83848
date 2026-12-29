@@ -42,9 +42,9 @@ void settings_init(void);
 /* Read the settings from the SPI flash, or use default ones if it isn't available */
 void settings_load(bool flash_available);
 
-/* Copy config.json from the SD card to the SPI flash. Both must be mounted. Restarts
-   the radio if the file is correct and different from the one on the flash. */
-void settings_import(void);
+/* Copy config.json from the SD card to the SPI flash if it is correct and different.
+   Both must be mounted. Returns true if it was copied, the radio has to be restarted then. */
+bool settings_import(void);
 
 /* Has to be called regularly after settings_load(). Passes the settings to the TCP/IP
    stack, which starts before any drive is available. */

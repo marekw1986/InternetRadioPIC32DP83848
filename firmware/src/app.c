@@ -57,9 +57,9 @@
 
 /* The SPI flash is mounted almost at once, the whole time passes only if it is broken */
 #define SETTINGS_FLASH_TIMEOUT_MS   3000
-/* Settings are imported from the SD card only if it is mounted within this time after
-   start. The card is detected after a second or more, nothing waits for it. */
-#define SETTINGS_IMPORT_TIME_MS     10000
+/* Settings and stations are imported from the SD card only if it is mounted within this
+   time after start. The card is detected after a second or more, nothing waits for it. */
+#define IMPORT_TIME_MS              10000
 
 // *****************************************************************************
 // *****************************************************************************
@@ -127,7 +127,7 @@ void APP_Initialize ( void )
     appData.usbDriveConnected = false;
     appData.flashConnected = false;
     appData.flashNotFormatted = false;
-    appData.settingsImportDone = false;
+    appData.importDone = false;
     /* The file system task mounts drives as soon as the scheduler starts */
     SYS_FS_EventHandlerSet((void *)APP_SYSFSEventHandler, (uintptr_t)NULL);
     sst25_init();
@@ -302,7 +302,7 @@ void APP_Tasks ( void )
         {   
             if ( /*appData.sdCardConnected &&*/ appData.usbDriveConnected) {
                 appData.state = APP_STATE_TCPIP_WAIT_INIT;
-                // USB initialized - read list of streams and find max
+                // The list is on the SPI flash, web pages are on the USB drive
                 initialize_stream_list();
             }
             
@@ -357,11 +357,17 @@ void APP_Tasks ( void )
         }
     }
     settings_handle();
-    if (!appData.settingsImportDone && appData.state > APP_STATE_LOAD_SETTINGS) {
-        if (millis() > SETTINGS_IMPORT_TIME_MS) { appData.settingsImportDone = true; }
+    if (!appData.importDone && appData.state > APP_STATE_LOAD_SETTINGS) {
+        if (millis() > IMPORT_TIME_MS) { appData.importDone = true; }
         else if (appData.sdCardConnected && appData.flashConnected) {
-            appData.settingsImportDone = true;
-            settings_import();
+            appData.importDone = true;
+            bool imported = settings_import();
+            if (stream_list_import()) { imported = true; }
+            if (imported) {
+                SYS_CONSOLE_PRINT("Restarting to use the imported files\r\n");
+                vTaskDelay(pdMS_TO_TICKS(100));     // for the UART
+                SYS_RESET_SoftwareReset();
+            }
         }
     }
     WDT_Clear();

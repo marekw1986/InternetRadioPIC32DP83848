@@ -94,7 +94,7 @@ typedef struct
     bool usbDriveConnected;
     bool flashConnected;
     bool flashNotFormatted;
-    bool settingsImportDone;
+    bool importDone;
     uint32_t settingsTimer;
 
     /* TODO: Define any additional data used by the application. */

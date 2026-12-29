@@ -42,6 +42,7 @@ static bool copy_data(SYS_FS_HANDLE src, SYS_FS_HANDLE dst, uint32_t* total) {
         return false;
     }
     while (1) {
+        WDT_Clear();        // the caller may be the task that normally does it
         size_t len = SYS_FS_FileRead(src, buf, SST25_ERASE_SIZE);
         if (len == (size_t)-1) { break; }
         if (len == 0) {
@@ -52,6 +53,21 @@ static bool copy_data(SYS_FS_HANDLE src, SYS_FS_HANDLE dst, uint32_t* total) {
         *total += len;
     }
     safe_free(buf);
+    return ret;
+}
+
+bool flash_copy_file(SYS_FS_HANDLE src, const char* path, uint32_t* total) {
+    SYS_FS_HANDLE dst = SYS_FS_FileOpen(path, SYS_FS_FILE_OPEN_WRITE);
+    if (dst == SYS_FS_HANDLE_INVALID) {
+        SYS_CONSOLE_PRINT("Can't create %s, error %d\r\n", path, SYS_FS_Error());
+        return false;
+    }
+    bool ret = copy_data(src, dst, total);
+    if (SYS_FS_FileClose(dst) != SYS_FS_RES_SUCCESS) { ret = false; }
+    if (!ret) {
+        SYS_CONSOLE_PRINT("Copying failed after %u bytes, is the flash full?\r\n", (unsigned int)*total);
+        SYS_FS_FileDirectoryRemove(path);
+    }
     return ret;
 }
 
@@ -70,23 +86,11 @@ static void flash_cmd_copy(SYS_CMD_DEVICE_NODE* pCmdIO, int argc, char** argv) {
         SYS_CONSOLE_PRINT("Can't open %s, error %d\r\n", argv[1], SYS_FS_Error());
         return;
     }
-    SYS_FS_HANDLE dst = SYS_FS_FileOpen(path, SYS_FS_FILE_OPEN_WRITE);
-    if (dst == SYS_FS_HANDLE_INVALID) {
-        SYS_CONSOLE_PRINT("Can't create %s, error %d\r\n", path, SYS_FS_Error());
-        SYS_FS_FileClose(src);
-        return;
-    }
     SYS_CONSOLE_PRINT("Copying to %s\r\n", path);
-    bool ret = copy_data(src, dst, &total);
-    SYS_FS_FileClose(src);
-    if (SYS_FS_FileClose(dst) != SYS_FS_RES_SUCCESS) { ret = false; }
-    if (ret) {
+    if (flash_copy_file(src, path, &total)) {
         SYS_CONSOLE_PRINT("Copied %u bytes\r\n", (unsigned int)total);
     }
-    else {
-        SYS_CONSOLE_PRINT("Copying failed after %u bytes, is the flash full?\r\n", (unsigned int)total);
-        SYS_FS_FileDirectoryRemove(path);
-    }
+    SYS_FS_FileClose(src);
 }
 
 void flash_cmd_init(void) {

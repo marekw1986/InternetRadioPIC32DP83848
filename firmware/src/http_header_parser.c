@@ -236,6 +236,8 @@ uint8_t parse_url (const char* url, size_t len, uri_t* uri) {
 	//printf("%s\r\n", url);
 	
 	tok = strchr(serverbegin, ':');
+	rest = strchr(serverbegin, '/');
+	if (tok && rest && tok > rest) { tok = NULL; }	//Colon in the path isn't a port
 	if (tok) {
 		if (tok >= url+len) return 0;
         serverlen = tok-serverbegin;

@@ -37,7 +37,9 @@ extern "C" {
 
 #define USE_LCD_UI
 #define FLASH_MOUNT_NAME SYS_FS_MEDIA_IDX2_MOUNT_NAME_VOLUME_IDX0
-#define STREAM_LIST_PATH "/mnt/myDrive1/radio.txt"
+// See stream_list.h
+#define STREAM_LIST_PATH FLASH_MOUNT_NAME "/radio.txt"
+#define STREAM_LIST_IMPORT_PATH "/mnt/myDrive0/radio.txt"
 // See settings/settings.h
 #define CONFIG_PATH FLASH_MOUNT_NAME "/config.json"
 #define CONFIG_IMPORT_PATH "/mnt/myDrive0/config.json"

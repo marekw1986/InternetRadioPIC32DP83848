@@ -925,14 +925,14 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_files(TCPIP_HTTP_NET_CONN_HANDLE connH
             char line[512];
             // Save current file position
             int32_t current_file_pos = SYS_FS_FileTell(handles->file);
-            if (SYS_FS_FileStringGet(handles->file, line, sizeof(line)-1) == SYS_FS_RES_SUCCESS) {
+            if (SYS_FS_FileStringGet(handles->file, line, sizeof(line)) == SYS_FS_RES_SUCCESS) {
                 if (line[strlen(line)-1] == '\n') {
                     line[strlen(line)-1] = '\0';
                 }
-                char name[64];    
+                char name[64] = "";
                 char url[256];
                 int id = TCPIP_HTTP_NET_ConnectionCallbackPosGet(connHandle);
-                if (parse_stream_data_line(line, strlen(line), name, sizeof(name), url, sizeof(url))) {
+                if (parse_stream_data_line(line, strlen(line), name, sizeof(name)-1, url, sizeof(url))) {
                     HTTP_APP_DYNVAR_BUFFER *pDynBuffer = HTTP_APP_GetDynamicBuffer();
                     if(pDynBuffer == 0) { 
                         // failed to get a buffer; retry

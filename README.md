@@ -11,6 +11,26 @@
 The SPI flash has to be formatted once with the `flashformat` console command, which erases all its content.
 `flashcopy <path>` copies a file to it, e.g. `flashcopy /mnt/myDrive1/music/bell.mp3`. The path can't contain spaces.
 
+## Stations
+
+`radio.txt` has one station per line. Names should be unique:
+
+```
+Station name : http://address/path
+Another station : http://address:8000/path
+```
+
+The list is kept in the main directory of the SPI flash. To set or change it, save `radio.txt` in the main directory of
+the SD card and restart the radio, in the same way as for `config.json` (see [Configuration](#configuration)). The radio
+restarts only once if both files are new.
+
+A list with a wrong line is ignored as a whole and the one on the flash stays in use; the number of the line is printed
+on the serial console. Empty lines are allowed only at the end and a line can have up to 510 characters. `https://`
+addresses are accepted, but can't be played.
+
+`radio.txt` on the USB drive isn't used. It can be copied once with `flashcopy /mnt/myDrive1/radio.txt`, without
+checking; restart the radio then.
+
 ## Configuration
 
 Settings are kept in `config.json` in the main directory of the SPI flash. To set or change them:
@@ -76,7 +96,7 @@ to the DNS server, `.local` names are not supported.
 Home Assistant discovers the "Internet Radio" device on its own (MQTT integration, default
 `homeassistant` discovery prefix).
 
-Station names come from `radio.txt` and should be unique. The list in Home Assistant is updated when the
+Station names come from `radio.txt` (see [Stations](#stations)) and should be unique. The list in Home Assistant is updated when the
 radio connects to the broker, so restart the radio after changing the file.
 
 ### FM and AM radio

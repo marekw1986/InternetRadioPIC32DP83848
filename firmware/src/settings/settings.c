@@ -286,26 +286,28 @@ void settings_load(bool flash_available) {
     ntp_pending = (strcmp(settings.ntp, TCPIP_NTP_SERVER) != 0);
 }
 
-void settings_import(void) {
+bool settings_import(void) {
     char* text = read_file(CONFIG_IMPORT_PATH);
-    if (text == NULL) { return; }
+    bool imported = false;
+    if (text == NULL) { return false; }
 
     if (!is_same(CONFIG_PATH, text)) {
-        settings_t* imported = (settings_t*)safe_malloc(sizeof(settings_t));
+        settings_t* parsed = (settings_t*)safe_malloc(sizeof(settings_t));
         /* The flash contains settings that worked, so don't replace them with wrong ones */
-        if (imported == NULL || !parse(text, imported)) {
+        if (parsed == NULL || !parse(text, parsed)) {
             SYS_CONSOLE_PRINT("Config: %s is ignored\r\n", CONFIG_IMPORT_PATH);
         }
-        /* Restart only if the file is really there, otherwise it would never end */
+        /* The radio is restarted then, so the file has to be really there. Otherwise
+           restarting would never end. */
         else if (write_file(CONFIG_PATH, text) && is_same(CONFIG_PATH, text)) {
-            SYS_CONSOLE_PRINT("Config: copied from the SD card to the SPI flash, restarting\r\n");
-            vTaskDelay(pdMS_TO_TICKS(100));     // for the UART
-            SYS_RESET_SoftwareReset();
+            SYS_CONSOLE_PRINT("Config: copied from the SD card to the SPI flash\r\n");
+            imported = true;
         }
         else { SYS_CONSOLE_PRINT("Config: can't write to the SPI flash\r\n"); }
-        safe_free(imported);
+        safe_free(parsed);
     }
     safe_free(text);
+    return imported;
 }
 
 const settings_t* settings_get(void) {

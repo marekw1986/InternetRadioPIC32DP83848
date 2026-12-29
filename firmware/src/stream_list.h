@@ -8,6 +8,9 @@
 #ifdef	__cplusplus
 extern "C" {
 #endif
+/* Copy the list from the SD card to the SPI flash if it is correct and different. Both
+   must be mounted. Returns true if it was copied, the radio has to be restarted then. */
+bool stream_list_import(void);
 void initialize_stream_list(void);
 uint16_t get_max_stream_id(void);
 char* get_station_url_from_file(uint16_t number, char* workbuf, size_t workbuf_len, char* stream_name, size_t stream_name_len);
