@@ -1,6 +1,9 @@
 #include "buttons.h"
 #include "../common.h"
 
+#define BUTTON_DEBOUNCE_MS  30
+#define BUTTON_LONG_MS      1000    // counted from the debounced press
+
 void (*any_proc)(void);
 
 void button_init(button_t *btn, volatile unsigned int *port, uint16_t pin_bm, void (*push_proc)(void), void (*long_proc)(void)) {
@@ -9,6 +12,9 @@ void button_init(button_t *btn, volatile unsigned int *port, uint16_t pin_bm, vo
     btn->push_proc = push_proc;
     btn->long_proc = long_proc;
     btn->timer = 0;
+    btn->debounce_timer = 0;
+    btn->raw = 0;
+    btn->pressed = 0;
     btn->state = 0;
 }
 
@@ -31,30 +37,45 @@ void button_call_global_callback(void) {
 }
 
 void button_handle(button_t *btn) {
-    uint8_t pressed;
-    enum {IDLE, DEBOUNCE, WAIT_LONG, WAIT_RELEASE};
-    
-    pressed = !(*(btn->port) & (btn->pin_bm));
-    if(pressed && !(btn->state)) {
-        btn->state = DEBOUNCE;
-        btn->timer = millis();
+    enum {IDLE, WAIT_LONG, WAIT_RELEASE};
+    uint32_t now = millis();
+    uint8_t raw = !(*(btn->port) & (btn->pin_bm));
+
+    // Accept a new level only after it has been stable, both on press and on release
+    if (raw != btn->raw) {
+        btn->raw = raw;
+        btn->debounce_timer = now;
     }
-    else if (btn->state) {
-        if(pressed && (btn->state)==DEBOUNCE && ((uint32_t)(millis()-(btn->timer)) >= 100)) {
+    else if (raw != btn->pressed && (uint32_t)(now - btn->debounce_timer) >= BUTTON_DEBOUNCE_MS) {
+        btn->pressed = raw;
+    }
+
+    // The state is changed before the callbacks, as they may take a while
+    switch (btn->state) {
+        case IDLE:
+        if (btn->pressed) {
             btn->state = WAIT_LONG;
-            btn->timer = millis();
+            btn->timer = now;
         }
-        else if (!pressed && (btn->state)==WAIT_LONG) {
-            if (any_proc) (*any_proc)();
-            if (btn->push_proc) (btn->push_proc)();
+        break;
+
+        case WAIT_LONG:
+        if (!btn->pressed) {
             btn->state = IDLE;
+            button_call_global_callback();
+            if (btn->push_proc) (btn->push_proc)();
         }
-        else if (pressed && (btn->state)==WAIT_LONG && ((uint32_t)(millis()-(btn->timer)) >= 1000)) {
-            if (any_proc) (*any_proc)();            
-            if (btn->long_proc) (btn->long_proc)();
+        // raw: don't report a long press while the release is being debounced
+        else if (raw && (uint32_t)(now - btn->timer) >= BUTTON_LONG_MS) {
             btn->state = WAIT_RELEASE;
-            btn->timer = 0;
+            button_call_global_callback();
+            if (btn->long_proc) (btn->long_proc)();
         }
+        break;
+
+        case WAIT_RELEASE:
+        default:
+        if (!btn->pressed) btn->state = IDLE;
+        break;
     }
-    if ((btn->state)==WAIT_RELEASE && !pressed) btn->state = IDLE;
 }

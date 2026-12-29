@@ -19,6 +19,9 @@ typedef struct button {
     volatile unsigned int *port;
     uint16_t pin_bm;
     uint32_t timer;
+    uint32_t debounce_timer;
+    uint8_t raw;            // last sample, 1 = pressed
+    uint8_t pressed;        // debounced level
     uint8_t state;
     void (*push_proc)(void);
     void (*long_proc)(void);
