@@ -38,6 +38,7 @@ THAT YOU HAVE PAID DIRECTLY TO MICROCHIP FOR THIS SOFTWARE.
 #include "definitions.h" 
 #include "tcpip/tcpip.h"
 #include "http_net_print.h"
+#include "settings/settings.h"
 #include "system_config.h"
 //#include "internal.h"
 #include "common.h"
@@ -61,21 +62,17 @@ THAT YOU HAVE PAID DIRECTLY TO MICROCHIP FOR THIS SOFTWARE.
     See http_net.h for details regarding each of these functions.
  ****************************************************************************/
 
-extern int time_zone;
-
 extern uint8_t is_audio_file (char* name);
 
 TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionGetPlayCgi(TCPIP_HTTP_NET_CONN_HANDLE connHandle);
 TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionGetDirJson(TCPIP_HTTP_NET_CONN_HANDLE connHandle);
 
-TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostConfig(TCPIP_HTTP_NET_CONN_HANDLE connHandle);
 TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostPlay(TCPIP_HTTP_NET_CONN_HANDLE connHandle);
 TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostPass(TCPIP_HTTP_NET_CONN_HANDLE connHandle);
 
 static bool is_local_url_valid(const char* url);
 const char* get_altname_if_available(SYS_FS_FSTAT* stat);
 
-enum {CFGCHANGE_UNKNOWN, CFGCHANGE_INVALID_TOKEN, CFGCHANGE_INVALID_DHCP, CFGCHANGE_INVALID_IP, CFGCHANGE_INVALID_MAC, CFGCHANGE_INVALID_NETMASK, CFGCHANGE_INVALID_GW, CFGCHANGE_INVALID_DNS1, CFGCHANGE_INVALID_DNS2, CFGCHANGE_INVALID_NTP, CFGCHANGE_INVALID_TIMEZONE, CFGCHANGE_OK};
 enum {PLAY_UNKNOWN, PLAY_OK, PLAY_INVALID_TOKEN, PLAY_INVALID_URL, PLAY_INVALID_SRC, PLAY_BUSY};
 enum {DIR_MODE_PRINT_FS, DIR_MODE_PRINT_ROOT, DIR_MODE_PRINT_STREAMS};
 enum {DIR_UNKNOWN, DIR_OK, DIR_INVALID_TOKEN};
@@ -114,8 +111,6 @@ static HTTP_APP_DYNVAR_ENTRY HTTP_APP_DynVarTbl[] =
 	{"cpufreq",                     TCPIP_HTTP_Print_cpufreq},
 	{"configToken",                 TCPIP_HTTP_Print_configToken},
 	{"dhcpyes",						TCPIP_HTTP_Print_dhcpyes},
-	{"dhcpno",                      TCPIP_HTTP_Print_dhcpno},
-	{"ipdisp",						TCPIP_HTTP_Print_ipdisp},
 	{"ip",							TCPIP_HTTP_Print_ip},
 	{"mac",							TCPIP_HTTP_Print_mac},
 	{"netmask",                     TCPIP_HTTP_Print_netmask},
@@ -123,10 +118,10 @@ static HTTP_APP_DYNVAR_ENTRY HTTP_APP_DynVarTbl[] =
 	{"dns1",                        TCPIP_HTTP_Print_dns1},
 	{"dns2",                        TCPIP_HTTP_Print_dns2},
 	{"ntp",                         TCPIP_HTTP_Print_ntp},
+	{"timezone",                    TCPIP_HTTP_Print_timezone},
 	{"reset",                       TCPIP_HTTP_Print_reset},
 	{"restore",                     TCPIP_HTTP_Print_restore},
 	{"passChangeStatus",			TCPIP_HTTP_Print_passChangeStatus},
-	{"configChangeStatus",			TCPIP_HTTP_Print_configChangeStatus},
 	{"playStatus",					TCPIP_HTTP_Print_playStatus},
 	{"parent",                      TCPIP_HTTP_Print_parent},
 	{"dirs",                        TCPIP_HTTP_Print_dirs},
@@ -239,10 +234,6 @@ TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostExecute(TCPIP_HTTP_NET_CON
     filename[0] = '\0';
     SYS_FS_FileNameGet(TCPIP_HTTP_NET_ConnectionFileGet(connHandle), filename, sizeof(filename));
     
-    if( strncmp((const char*)filename, "www/ui/config.cgi", sizeof(filename)) == 0 ) {
-        return TCPIP_HTTP_NET_ConnectionPostConfig(connHandle);
-    }
-    
     if( strncmp((const char*)filename, "www/ui/play.cgi", sizeof(filename)) == 0 ) {
         return TCPIP_HTTP_NET_ConnectionPostPlay(connHandle);
     }
@@ -252,123 +243,6 @@ TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostExecute(TCPIP_HTTP_NET_CON
     }    
     
     return TCPIP_HTTP_NET_IO_RES_DONE;
-}
-
-TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostConfig(TCPIP_HTTP_NET_CONN_HANDLE connHandle) {
-    enum {SM_READ_NAME = 0, SM_READ_VALUE, SM_DONE};
-    typedef enum {NAME_UNKNOWN = 0, NAME_TOKEN, NAME_DHCP, NAME_IP, NAME_MAC, NAME_NETMASK, NAME_GW, NAME_DNS1, NAME_DNS2, NAME_NTP, NAME_TIMEZONE} varname_t;
-    
-    uint8_t *httpDataBuff;
-    uint16_t httpBuffSize;    
-    uint8_t smPost;
-    static varname_t varname = NAME_UNKNOWN;
-    
-    httpDataBuff = TCPIP_HTTP_NET_ConnectionDataBufferGet(connHandle);
-    httpBuffSize = TCPIP_HTTP_NET_ConnectionDataBufferSizeGet(connHandle);
-    smPost = TCPIP_HTTP_NET_ConnectionPostSmGet(connHandle);
-    switch (smPost) {
-        case SM_READ_NAME:
-            // If all parameters have been read, end
-            if(TCPIP_HTTP_NET_ConnectionByteCountGet(connHandle) == 0u) {
-                TCPIP_HTTP_NET_ConnectionPostSmSet(connHandle, SM_DONE);
-                break;
-            }
-            // Read a name
-            if(TCPIP_HTTP_NET_ConnectionPostNameRead(connHandle, httpDataBuff, httpBuffSize) == TCPIP_HTTP_NET_READ_INCOMPLETE) {
-                return TCPIP_HTTP_NET_IO_RES_NEED_DATA;
-            }
-            if (strncmp((const char*)httpDataBuff, "token", 6) == 0) {
-                varname = NAME_TOKEN;
-            }
-            else if (strncmp((const char*)httpDataBuff, "dhcp", 4) == 0) {
-                varname = NAME_DHCP;
-            }
-            else if (strncmp((const char*)httpDataBuff, "ip", 3) == 0) {
-                varname = NAME_IP;
-            }
-            else if (strncmp((const char*)httpDataBuff, "mac", 4) == 0) {
-                varname = NAME_MAC;
-            }
-            else if (strncmp((const char*)httpDataBuff, "netmask", 4) == 0) {
-                varname = NAME_NETMASK;
-            }
-            else if (strncmp((const char*)httpDataBuff, "gw", 4) == 0) {
-                varname = NAME_GW;
-            }
-            else if (strncmp((const char*)httpDataBuff, "dns1", 4) == 0) {
-                varname = NAME_DNS1;
-            }
-            else if (strncmp((const char*)httpDataBuff, "dns2", 4) == 0) {
-                varname = NAME_DNS2;
-            }
-            else if (strncmp((const char*)httpDataBuff, "ntp", 4) == 0) {
-                varname = NAME_NTP;
-            }
-            else if (strncmp((const char*)httpDataBuff, "timezone", 4) == 0) {
-                varname = NAME_TIMEZONE;
-            }
-            else {
-                varname = NAME_UNKNOWN;
-            }
-            TCPIP_HTTP_NET_ConnectionPostSmSet(connHandle, SM_READ_VALUE);         
-            break;
-        case SM_READ_VALUE:
-            if(TCPIP_HTTP_NET_ConnectionPostValueRead(connHandle, httpDataBuff, httpBuffSize) == TCPIP_HTTP_NET_READ_INCOMPLETE) {
-                return TCPIP_HTTP_NET_IO_RES_NEED_DATA;
-            }
-            switch (varname) {
-                case NAME_TOKEN:
-                    SYS_CONSOLE_PRINT("POSTConfig token, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_DHCP:
-                    SYS_CONSOLE_PRINT("POSTConfig dhpc, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_IP:
-                    SYS_CONSOLE_PRINT("POSTConfig ip, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_MAC:
-                    SYS_CONSOLE_PRINT("POSTConfig mac, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_NETMASK:
-                    SYS_CONSOLE_PRINT("POSTConfig netmash, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_GW:
-                    SYS_CONSOLE_PRINT("POSTConfig gw, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_DNS1:
-                    SYS_CONSOLE_PRINT("POSTConfig dns1, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_DNS2:
-                    SYS_CONSOLE_PRINT("POSTConfig dns2, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_NTP:
-                    SYS_CONSOLE_PRINT("POSTConfig ntp, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-                case NAME_TIMEZONE:
-                    SYS_CONSOLE_PRINT("POSTConfig timezone, value: %s\r\n", (char *)httpDataBuff);
-                    int new_time_zone = atoi((const char*)httpDataBuff) * -60;
-                    if ( (new_time_zone < -780) || (new_time_zone > 660) ) {
-                        httpDataBuff[0] = CFGCHANGE_INVALID_TIMEZONE;
-                    }
-                    else {
-                        time_zone = new_time_zone;
-                    }
-                    break;
-                default:
-                    SYS_CONSOLE_PRINT("POSTConfig unknown parameter, value: %s\r\n", (char *)httpDataBuff);
-                    break;
-            }
-            TCPIP_HTTP_NET_ConnectionPostSmSet(connHandle, SM_READ_NAME);
-            varname = NAME_UNKNOWN;
-            break;
-        case SM_DONE:
-            return TCPIP_HTTP_NET_IO_RES_DONE;
-            break;
-        default:
-            break;
-    }
-    
-    return TCPIP_HTTP_NET_IO_RES_WAITING;
 }
 
 TCPIP_HTTP_NET_IO_RESULT TCPIP_HTTP_NET_ConnectionPostPlay(TCPIP_HTTP_NET_CONN_HANDLE connHandle) {
@@ -787,27 +661,6 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dhcpyes(TCPIP_HTTP_NET_CONN_HANDLE con
     return TCPIP_HTTP_DYN_PRINT_RES_DONE;
 }
 
-TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dhcpno(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
-    TCPIP_NET_HANDLE hNet;
-    hNet = TCPIP_HTTP_NET_ConnectionNetHandle(connHandle);
-    if (!TCPIP_DHCP_IsEnabled(hNet)) {
-        TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "checked", false);
-    }
-    return TCPIP_HTTP_DYN_PRINT_RES_DONE;
-}
-
-TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_ipdisp(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
-    TCPIP_NET_HANDLE hNet;
-    hNet = TCPIP_HTTP_NET_ConnectionNetHandle(connHandle);
-    if (TCPIP_DHCP_IsEnabled(hNet)) {
-        TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "none", false);
-    }
-    else {
-        TCPIP_HTTP_NET_DynamicWriteString(vDcpt, "block", false);
-    }
-    return TCPIP_HTTP_DYN_PRINT_RES_DONE;    
-}
-
 TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_ip(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
     IPV4_ADDR ipAddress;
     char *ipAddStr;
@@ -924,7 +777,21 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_dns2(TCPIP_HTTP_NET_CONN_HANDLE connHa
 }
 
 TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_ntp(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
-    TCPIP_HTTP_NET_DynamicWriteString(vDcpt, TCPIP_NTP_SERVER, false);
+    TCPIP_HTTP_NET_DynamicWriteString(vDcpt, settings_get()->ntp, false);
+    return TCPIP_HTTP_DYN_PRINT_RES_DONE;
+}
+
+TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_timezone(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
+    int offset = settings_get()->timezone;
+    int minutes = (offset < 0) ? -offset : offset;
+    HTTP_APP_DYNVAR_BUFFER *pDynBuffer = HTTP_APP_GetDynamicBuffer();
+    if(pDynBuffer == 0)
+    {   // failed to get a buffer; retry
+        return TCPIP_HTTP_DYN_PRINT_RES_AGAIN;
+    }
+    snprintf(pDynBuffer->data, HTTP_APP_DYNVAR_BUFFER_SIZE, "UTC%c%d:%02d%s", (offset < 0) ? '-' : '+', minutes / 60, minutes % 60,
+             settings_get()->dst ? " + DST" : "");
+    TCPIP_HTTP_NET_DynamicWriteString(vDcpt, pDynBuffer->data, true);
     return TCPIP_HTTP_DYN_PRINT_RES_DONE;
 }
 
@@ -937,10 +804,6 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_restore(TCPIP_HTTP_NET_CONN_HANDLE con
 }
 
 TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_passChangeStatus(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
-    return TCPIP_HTTP_DYN_PRINT_RES_DONE;
-}
-
-TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_configChangeStatus(TCPIP_HTTP_NET_CONN_HANDLE connHandle, const TCPIP_HTTP_DYN_VAR_DCPT *vDcpt) {
     return TCPIP_HTTP_DYN_PRINT_RES_DONE;
 }
 
@@ -1284,7 +1147,7 @@ TCPIP_HTTP_DYN_PRINT_RES TCPIP_HTTP_Print_time(TCPIP_HTTP_NET_CONN_HANDLE connHa
     {   // failed to get a buffer; retry
         return TCPIP_HTTP_DYN_PRINT_RES_AGAIN;
     }
-    time_t timestamp = time(NULL);
+    time_t timestamp = local_time();
     strncpy(pDynBuffer->data, ctime(&timestamp), HTTP_APP_DYNVAR_BUFFER_SIZE);   
     TCPIP_HTTP_NET_DynamicWriteString(vDcpt, pDynBuffer->data, true);
     return TCPIP_HTTP_DYN_PRINT_RES_DONE;

@@ -330,7 +330,7 @@ static void ui_handle_scroll(void) {
 void ui_handle_updating_time(void) {
     static uint8_t last_second = 0;
     
-    time_t rawtime = time(NULL);
+    time_t rawtime = local_time();
     struct tm* current_time = localtime(&rawtime);
     
     if (ui_state != UI_HANDLE_PLAY_SCREEN && ui_state != UI_HANDLE_RADIO_SCREEN) { return; }

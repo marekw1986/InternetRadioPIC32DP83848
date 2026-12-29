@@ -1,8 +1,8 @@
 /*
  * Home Assistant integration over MQTT (wolfMQTT client).
  *
- * Broker address and login are read from MQTT_CONFIG_PATH (user.h). Without
- * that file the integration stays disabled and doesn't use any heap.
+ * Broker address and login come from config.json (see settings/settings.h).
+ * Without them the integration stays disabled and doesn't use any heap.
  */
 
 #ifndef MQTT_HA_H
@@ -12,8 +12,8 @@
 extern "C" {
 #endif
 
-/* Read the configuration. Call once, when the USB drive is mounted and the
-   TCP/IP stack is ready. */
+/* Call once, when settings and the list of stations are loaded and the TCP/IP
+   stack is ready. */
 void mqtt_ha_init(void);
 /* Non-blocking. Must be called periodically from the same task as
    VS1053_handle(), because it reads the player state without any locking. */

@@ -29,6 +29,7 @@
 #include "common.h"
 #include "mqtt_ha.h"
 #include "stream_list.h"
+#include "settings/settings.h"
 #include "lcd/radio_screen.h"
 #include "radio/rds.h"
 #include "vs1053/vs1053.h"
@@ -79,11 +80,7 @@ static const char* const commands[] = {"player", "volume", "loop", "station", "f
 #define COMMANDS_NO     (sizeof(commands)/sizeof(commands[0]))
 
 typedef struct {
-    // configuration
-    char host[64];
-    char user[33];
-    char password[65];
-    uint16_t port;
+    const settings_mqtt_t* config;
     // identification
     char id[16];                // ep_aabbccddeeff
     char status_topic[MQTT_HA_TOPIC_SIZE];
@@ -645,9 +642,9 @@ static void prepare_client(void) {
     ha->connect.client_id = ha->id;
     ha->connect.enable_lwt = 1;
     ha->connect.lwt_msg = &ha->will;
-    if (ha->user[0] != '\0') {
-        ha->connect.username = ha->user;
-        ha->connect.password = ha->password;
+    if (ha->config->user[0] != '\0') {
+        ha->connect.username = ha->config->user;
+        ha->connect.password = ha->config->password;
     }
 
     memset(&ha->subscribe, 0x00, sizeof(ha->subscribe));
@@ -747,12 +744,12 @@ void mqtt_ha_handle(void) {
             break;
 
         case MQTT_HA_DNS_BEGIN:
-            rc = TCPIP_DNS_Resolve(ha->host, TCPIP_DNS_TYPE_A);
+            rc = TCPIP_DNS_Resolve(ha->config->host, TCPIP_DNS_TYPE_A);
             if (rc < 0) {
                 connection_lost("can't resolve broker name", rc);
             }
             else if (rc == TCPIP_DNS_RES_NAME_IS_IPADDRESS) {
-                if (TCPIP_Helper_StringToIPAddress(ha->host, &ha->address.v4Add)) { set_state(MQTT_HA_SOCKET_OPEN); }
+                if (TCPIP_Helper_StringToIPAddress(ha->config->host, &ha->address.v4Add)) { set_state(MQTT_HA_SOCKET_OPEN); }
                 else { connection_lost("wrong broker address", 0); }
             }
             else {
@@ -761,16 +758,16 @@ void mqtt_ha_handle(void) {
             break;
 
         case MQTT_HA_DNS_WAIT:
-            rc = TCPIP_DNS_IsResolved(ha->host, &ha->address, IP_ADDRESS_TYPE_IPV4);
+            rc = TCPIP_DNS_IsResolved(ha->config->host, &ha->address, IP_ADDRESS_TYPE_IPV4);
             if (rc == TCPIP_DNS_RES_OK) { set_state(MQTT_HA_SOCKET_OPEN); }
             else if (rc < 0 || is_expired(ha->timer, MQTT_HA_OP_TIMEOUT_MS)) {
-                TCPIP_DNS_RemoveEntry(ha->host);
+                TCPIP_DNS_RemoveEntry(ha->config->host);
                 connection_lost("can't resolve broker name", rc);
             }
             break;
 
         case MQTT_HA_SOCKET_OPEN:
-            ha->socket = TCPIP_TCP_ClientOpen(IP_ADDRESS_TYPE_IPV4, ha->port, &ha->address);
+            ha->socket = TCPIP_TCP_ClientOpen(IP_ADDRESS_TYPE_IPV4, ha->config->port, &ha->address);
             if (ha->socket == INVALID_SOCKET) { connection_lost("no free socket", 0); }
             else { set_state(MQTT_HA_SOCKET_WAIT); }
             break;
@@ -845,7 +842,7 @@ void mqtt_ha_handle(void) {
                 ha->ping_timer = millis();
                 ha->state_timer = millis() - MQTT_HA_STATE_PERIOD_MS;   // send player state at once
                 set_state(MQTT_HA_RUN);
-                SYS_CONSOLE_PRINT("MQTT: connected to %s, largest free heap block: %u\r\n", ha->host, (unsigned int)heap_largest_free_block());
+                SYS_CONSOLE_PRINT("MQTT: connected to %s, largest free heap block: %u\r\n", ha->config->host, (unsigned int)heap_largest_free_block());
             }
             else if (rc != MQTT_CODE_CONTINUE) { connection_lost("can't send status", rc); }
             break;
@@ -857,47 +854,14 @@ void mqtt_ha_handle(void) {
 }
 
 /****************************************************************************
-  Configuration
+  Initialization
  ****************************************************************************/
-static void set_option(char* dst, size_t dst_size, const char* key, const char* value) {
-    if (strlen(value) >= dst_size) {
-        SYS_CONSOLE_PRINT("MQTT: value of %s is too long\r\n", key);
-        return;
-    }
-    strcpy(dst, value);
-}
-
-/* Lines "key=value"; empty lines and lines starting with # are ignored */
-static bool read_config(void) {
-    char line[128];
-    SYS_FS_HANDLE file = SYS_FS_FileOpen(MQTT_CONFIG_PATH, SYS_FS_FILE_OPEN_READ);
-    if (file == SYS_FS_HANDLE_INVALID) { return false; }
-
-    while (SYS_FS_FileStringGet(file, line, sizeof(line)) == SYS_FS_RES_SUCCESS) {
-        char* key = line;
-        if (strncmp(key, "\xEF\xBB\xBF", 3) == 0) { key += 3; }     // UTF-8 BOM
-        key = trim(key);
-        char* value = strchr(key, '=');
-        if (*key == '#' || value == NULL) { continue; }
-        *value++ = '\0';
-        key = trim(key);
-        value = trim(value);
-        if (strcmp(key, "host") == 0) { set_option(ha->host, sizeof(ha->host), key, value); }
-        else if (strcmp(key, "user") == 0) { set_option(ha->user, sizeof(ha->user), key, value); }
-        else if (strcmp(key, "password") == 0) { set_option(ha->password, sizeof(ha->password), key, value); }
-        else if (strcmp(key, "port") == 0) {
-            long port = strtol(value, NULL, 10);
-            if (port > 0 && port <= 65535) { ha->port = (uint16_t)port; }
-            else { SYS_CONSOLE_PRINT("MQTT: wrong port\r\n"); }
-        }
-        else { SYS_CONSOLE_PRINT("MQTT: unknown option %s\r\n", key); }
-    }
-    SYS_FS_FileClose(file);
-    return ha->host[0] != '\0';
-}
-
 void mqtt_ha_init(void) {
     if (ha != NULL) { return; }
+    if (settings_get()->mqtt.host[0] == '\0') {
+        SYS_CONSOLE_PRINT("MQTT: disabled, no broker in config.json\r\n");
+        return;
+    }
 
     SYS_CONSOLE_PRINT("MQTT: largest free heap block: %u, needed: %u\r\n", (unsigned int)heap_largest_free_block(), (unsigned int)sizeof(mqtt_ha_t));
     ha = (mqtt_ha_t*)safe_calloc(1, sizeof(mqtt_ha_t));
@@ -906,12 +870,12 @@ void mqtt_ha_init(void) {
         return;
     }
     ha->socket = INVALID_SOCKET;
-    ha->port = 1883;
+    ha->config = &settings_get()->mqtt;
     ha->retry_delay = MQTT_HA_RETRY_MIN_MS;
 
     const uint8_t* mac = TCPIP_STACK_NetAddressMac(TCPIP_STACK_IndexToNet(0));
-    if (mac == NULL || !read_config()) {
-        SYS_CONSOLE_PRINT("MQTT: disabled, no broker in %s\r\n", MQTT_CONFIG_PATH);
+    if (mac == NULL) {
+        SYS_CONSOLE_PRINT("MQTT: disabled, no MAC address\r\n");
         safe_free(ha);
         ha = NULL;
         return;

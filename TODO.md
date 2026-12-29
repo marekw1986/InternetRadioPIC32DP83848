@@ -10,7 +10,7 @@ Internet radio based on PIC32
   - [x] Add aditional info about currently played file or audio stream
   - [x] Add volume control
   - [x] Add option od setting loop flag
-  - [ ] Add possibility to save config from web UI
+  - [x] Read config from JSON file on SPI flash, import it from SD card
   - [ ] Add reset from web UI
   - [ ] Option of adding streams to list
 - [ ] Use busy flag instead delay in HD44780 driver

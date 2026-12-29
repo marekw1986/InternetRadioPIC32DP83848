@@ -501,6 +501,10 @@
         <itemPath>../src/lcd/dir_list.h</itemPath>
         <itemPath>../src/lcd/radio_screen.h</itemPath>
       </logicalFolder>
+      <logicalFolder name="settings" displayName="settings" projectFiles="true">
+        <itemPath>../src/settings/json.h</itemPath>
+        <itemPath>../src/settings/settings.h</itemPath>
+      </logicalFolder>
       <logicalFolder name="flash" displayName="flash" projectFiles="true">
         <itemPath>../src/flash/sst25.h</itemPath>
         <itemPath>../src/flash/flash_cmd.h</itemPath>
@@ -837,6 +841,10 @@
         <itemPath>../src/lcd/scrollable_list.c</itemPath>
         <itemPath>../src/lcd/dir_list.c</itemPath>
         <itemPath>../src/lcd/radio_screen.c</itemPath>
+      </logicalFolder>
+      <logicalFolder name="settings" displayName="settings" projectFiles="true">
+        <itemPath>../src/settings/json.c</itemPath>
+        <itemPath>../src/settings/settings.c</itemPath>
       </logicalFolder>
       <logicalFolder name="flash" displayName="flash" projectFiles="true">
         <itemPath>../src/flash/sst25.c</itemPath>

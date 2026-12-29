@@ -14,7 +14,9 @@
 
 #define NTP_TIMESTAMP_DIFF     (2208988800)    // 1900 to 1970 in seconds
 
-int time_zone = -120;
+// Set from config.json
+int time_zone = 0;          // minutes west of Greenwich, without daylight saving time
+bool daylight_saving = false;
 
 static volatile uint32_t milliseconds = 0;
 static volatile uint32_t upt = 0;
@@ -46,6 +48,26 @@ time_t time(time_t *timer) {
     return timestamp;
 }
 
+/* European Union rules: from the last Sunday of March to the last Sunday of October,
+   changed at 1:00 UTC in all time zones */
+bool is_summer_time(time_t utc) {
+    struct tm t;
+    gmtime_r(&utc, &t);
+    if (t.tm_mon < 2 || t.tm_mon > 9) { return false; }
+    if (t.tm_mon > 2 && t.tm_mon < 9) { return true; }
+    /* Both months have 31 days, so their last Sunday is the 25th or later */
+    bool changed = (t.tm_mday - t.tm_wday >= 25) && (t.tm_wday != 0 || t.tm_hour >= 1);
+    return (t.tm_mon == 2) ? changed : !changed;
+}
+
+/* localtime() from the C library ignores time zones, use gmtime() etc. with this */
+time_t local_time(void) {
+    time_t utc = time(NULL);
+    time_t local = utc - (time_t)time_zone * 60;
+    if (daylight_saving && is_summer_time(utc)) { local += 3600; }
+    return local;
+}
+
 void timer_callback(uint32_t status, uintptr_t context) {
     milliseconds++;
     if ( (milliseconds%1000) == 0 ) {
@@ -65,7 +87,7 @@ uint32_t get_fattime (void) {
     time_t rawtime;
     struct tm* current_time;
     
-    rawtime = time(NULL);
+    rawtime = local_time();
     current_time = localtime(&rawtime);
     return ((DWORD)(current_time->tm_year - 80) << 25)
          | ((DWORD)(current_time->tm_mon + 1) << 21)

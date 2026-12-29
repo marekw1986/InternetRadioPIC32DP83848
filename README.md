@@ -11,19 +11,67 @@
 The SPI flash has to be formatted once with the `flashformat` console command, which erases all its content.
 `flashcopy <path>` copies a file to it, e.g. `flashcopy /mnt/myDrive1/music/bell.mp3`. The path can't contain spaces.
 
+## Configuration
+
+Settings are kept in `config.json` in the main directory of the SPI flash. To set or change them:
+
+1. Format the SPI flash with the `flashformat` console command, if it hasn't been done yet.
+2. Save `config.json` in the main directory of the SD card.
+3. Insert the card and restart the radio. The file is checked and copied to the flash, and the
+   radio restarts once more to use it. Then the card can be removed.
+
+```json
+{
+  "network": {
+    "dhcp": false,
+    "ip": "192.168.1.50",
+    "netmask": "255.255.255.0",
+    "gateway": "192.168.1.1",
+    "dns": ["192.168.1.1", "8.8.8.8"]
+  },
+  "ntp": "pool.ntp.org",
+  "timezone": 1,
+  "dst": true,
+  "mqtt": {
+    "host": "192.168.1.10",
+    "port": 1883,
+    "user": "radio",
+    "password": "secret"
+  }
+}
+```
+
+Everything can be omitted, then the default value is used:
+
+| Option | Default | Notes |
+|---|---|---|
+| `network.dhcp` | `true` | Addresses below are used only when it is `false` |
+| `network.ip` | `192.168.1.77` | |
+| `network.netmask` | `255.255.255.0` | |
+| `network.gateway` | `192.168.1.1` | Must be in the same network as `ip`; `0.0.0.0` if there is none |
+| `network.dns` | the gateway | One address or a list of up to two |
+| `ntp` | `pool.ntp.org` | Up to 63 characters |
+| `timezone` | `1` | Hours from UTC in winter, e.g. `-5` or `5.5` |
+| `dst` | `true` | Add an hour in summer, by the European Union rules (last Sunday of March to last Sunday of October) |
+| `mqtt` | none | Without this section MQTT is disabled |
+| `mqtt.host` | none | Required in the `mqtt` section |
+| `mqtt.port` | `1883` | |
+| `mqtt.user`, `mqtt.password` | none | Omit them if the broker doesn't require login |
+
+A file on the SD card with any wrong value is ignored as a whole and the settings from the flash stay in use; the reason
+is printed on the serial console. A correct file on the card always replaces the one on the flash at startup, so remove
+the card if you want to change the file on the flash with `flashcopy`. The file can have up to 2048 bytes.
+
+The radio doesn't wait for the SD card. A card inserted later than about 10 seconds after start isn't checked until the
+next start.
+
+Console commands: `config` shows the settings in use, `configreset` removes the file from the flash. The WebUI only shows
+the network settings.
+
 ## Home Assistant (MQTT)
 
-Create `mqtt.txt` in the root directory of the USB drive (next to `radio.txt`) and restart the radio:
-
-```
-host=192.168.1.10
-port=1883
-user=radio
-password=secret
-```
-
-`port` defaults to 1883; `user` and `password` can be omitted. Use an IP address or a name known to
-the DNS server, `.local` names are not supported. Without this file MQTT is disabled.
+Add the `mqtt` section to `config.json` (see [Configuration](#configuration)). `host` is an IP address or a name known
+to the DNS server, `.local` names are not supported.
 
 Home Assistant discovers the "Internet Radio" device on its own (MQTT integration, default
 `homeassistant` discovery prefix).

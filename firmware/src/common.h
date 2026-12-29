@@ -9,6 +9,8 @@
 #define	COMMON_H
 
 #include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
 #include "system/fs/sys_fs.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -29,12 +31,17 @@ typedef struct {
 extern "C" {
 #endif
 
+extern int time_zone;
+extern bool daylight_saving;
+
 unsigned char BcdToByte(unsigned char bcd);
 unsigned char ByteToBcd(unsigned char i);
 //unsigned char StringToMACAddress(BYTE* str, MAC_ADDR* MACAddress);
 long map(long x, long in_min, long in_max, long out_min, long out_max);
 uint32_t millis(void);
 uint32_t uptime(void);
+time_t local_time(void);
+bool is_summer_time(time_t utc);
 
 void to_lower(char *str);
 uint8_t is_audio_file (char* name);

@@ -53,6 +53,13 @@
 #include "mqtt/mqtt_ha.h"
 #include "flash/sst25.h"
 #include "flash/flash_cmd.h"
+#include "settings/settings.h"
+
+/* The SPI flash is mounted almost at once, the whole time passes only if it is broken */
+#define SETTINGS_FLASH_TIMEOUT_MS   3000
+/* Settings are imported from the SD card only if it is mounted within this time after
+   start. The card is detected after a second or more, nothing waits for it. */
+#define SETTINGS_IMPORT_TIME_MS     10000
 
 // *****************************************************************************
 // *****************************************************************************
@@ -118,10 +125,14 @@ void APP_Initialize ( void )
     appData.state = APP_STATE_INIT;
     appData.sdCardConnected = false;
     appData.usbDriveConnected = false;
+    appData.flashConnected = false;
+    appData.flashNotFormatted = false;
+    appData.settingsImportDone = false;
     /* The file system task mounts drives as soon as the scheduler starts */
     SYS_FS_EventHandlerSet((void *)APP_SYSFSEventHandler, (uintptr_t)NULL);
     sst25_init();
     flash_cmd_init();
+    settings_init();
     /* TODO: Initialize your application's state machine and other
      * parameters.
      */
@@ -191,6 +202,7 @@ void APP_SYSFSEventHandler(SYS_FS_EVENT event, void *mountName, uintptr_t contex
 
             else if(0 == strcmp((const char *)mountName, FLASH_MOUNT_NAME))
             {
+                appData.flashConnected = true;
                 SYS_CONSOLE_PRINT("SPI flash mounted\r\n");
             }
             break;
@@ -199,6 +211,7 @@ void APP_SYSFSEventHandler(SYS_FS_EVENT event, void *mountName, uintptr_t contex
 
             if(0 == strcmp((const char *)mountName, FLASH_MOUNT_NAME))
             {
+                appData.flashNotFormatted = true;
                 SYS_CONSOLE_PRINT("SPI flash is not formatted, use flashformat command\r\n");
             }
             break;
@@ -269,6 +282,17 @@ void APP_Tasks ( void )
             else if (usbHostStat == SYS_STATUS_READY) {
                 //USBHost is ready
                 SYS_CONSOLE_PRINT("USB Host initialized\r\n");
+                appData.settingsTimer = millis();
+                appData.state = APP_STATE_LOAD_SETTINGS;
+            }
+            break;
+        }
+        
+        case APP_STATE_LOAD_SETTINGS:
+        {
+            if ( appData.flashConnected || appData.flashNotFormatted ||
+                 ((uint32_t)(millis() - appData.settingsTimer) > SETTINGS_FLASH_TIMEOUT_MS) ) {
+                settings_load(appData.flashConnected);
                 appData.state = APP_STATE_MOUNT_DRIVES;
             }
             break;
@@ -330,6 +354,14 @@ void APP_Tasks ( void )
         {
             /* TODO: Handle error in application's state machine. */
             break;
+        }
+    }
+    settings_handle();
+    if (!appData.settingsImportDone && appData.state > APP_STATE_LOAD_SETTINGS) {
+        if (millis() > SETTINGS_IMPORT_TIME_MS) { appData.settingsImportDone = true; }
+        else if (appData.sdCardConnected && appData.flashConnected) {
+            appData.settingsImportDone = true;
+            settings_import();
         }
     }
     WDT_Clear();

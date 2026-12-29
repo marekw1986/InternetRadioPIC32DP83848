@@ -63,6 +63,7 @@ typedef enum
     /* Application's state machine's initial state. */
     APP_STATE_INIT=0,
     APP_STATE_USB_HOST_WAIT_INIT,
+    APP_STATE_LOAD_SETTINGS,
     APP_STATE_MOUNT_DRIVES,
     APP_STATE_TCPIP_WAIT_INIT,
     APP_STATE_INIT_FINALIZE,
@@ -91,6 +92,10 @@ typedef struct
     APP_STATES state;
     bool sdCardConnected;
     bool usbDriveConnected;
+    bool flashConnected;
+    bool flashNotFormatted;
+    bool settingsImportDone;
+    uint32_t settingsTimer;
 
     /* TODO: Define any additional data used by the application. */
 
