@@ -106,6 +106,9 @@ help: .help-post
 
 
 
+# work around XC32 v5/v6 crashing on older CPUs (see the file for details)
+-include ../tools/xc32-gmp-shim/shim.mk
+
 # include project implementation makefile
 include nbproject/Makefile-impl.mk
 

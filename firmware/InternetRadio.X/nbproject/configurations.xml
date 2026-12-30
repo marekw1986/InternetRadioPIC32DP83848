@@ -459,6 +459,10 @@
           <itemPath>../src/config/default/user_settings.h</itemPath>
         </logicalFolder>
       </logicalFolder>
+      <logicalFolder name="flash" displayName="flash" projectFiles="true">
+        <itemPath>../src/flash/sst25.h</itemPath>
+        <itemPath>../src/flash/flash_cmd.h</itemPath>
+      </logicalFolder>
       <logicalFolder name="f5" displayName="FreeRTOS" projectFiles="true">
         <logicalFolder name="f1" displayName="Source" projectFiles="true">
           <logicalFolder name="f1" displayName="include" projectFiles="true">
@@ -501,14 +505,6 @@
         <itemPath>../src/lcd/dir_list.h</itemPath>
         <itemPath>../src/lcd/radio_screen.h</itemPath>
       </logicalFolder>
-      <logicalFolder name="settings" displayName="settings" projectFiles="true">
-        <itemPath>../src/settings/json.h</itemPath>
-        <itemPath>../src/settings/settings.h</itemPath>
-      </logicalFolder>
-      <logicalFolder name="flash" displayName="flash" projectFiles="true">
-        <itemPath>../src/flash/sst25.h</itemPath>
-        <itemPath>../src/flash/flash_cmd.h</itemPath>
-      </logicalFolder>
       <logicalFolder name="mqtt" displayName="mqtt" projectFiles="true">
         <itemPath>../src/mqtt/mqtt_ha.h</itemPath>
       </logicalFolder>
@@ -517,6 +513,10 @@
         <itemPath>../src/radio/si4735_hal.h</itemPath>
         <itemPath>../src/radio/si4735_test.h</itemPath>
         <itemPath>../src/radio/rds.h</itemPath>
+      </logicalFolder>
+      <logicalFolder name="settings" displayName="settings" projectFiles="true">
+        <itemPath>../src/settings/json.h</itemPath>
+        <itemPath>../src/settings/settings.h</itemPath>
       </logicalFolder>
       <logicalFolder name="f3" displayName="third_party" projectFiles="true">
         <logicalFolder name="f1" displayName="wolfMQTT" projectFiles="true">
@@ -808,6 +808,10 @@
           <itemPath>../src/config/default/usb_host_init_data.c</itemPath>
         </logicalFolder>
       </logicalFolder>
+      <logicalFolder name="flash" displayName="flash" projectFiles="true">
+        <itemPath>../src/flash/sst25.c</itemPath>
+        <itemPath>../src/flash/flash_cmd.c</itemPath>
+      </logicalFolder>
       <logicalFolder name="f5" displayName="FreeRTOS" projectFiles="true">
         <logicalFolder name="f1" displayName="Source" projectFiles="true">
           <logicalFolder name="f1" displayName="portable" projectFiles="true">
@@ -842,14 +846,6 @@
         <itemPath>../src/lcd/dir_list.c</itemPath>
         <itemPath>../src/lcd/radio_screen.c</itemPath>
       </logicalFolder>
-      <logicalFolder name="settings" displayName="settings" projectFiles="true">
-        <itemPath>../src/settings/json.c</itemPath>
-        <itemPath>../src/settings/settings.c</itemPath>
-      </logicalFolder>
-      <logicalFolder name="flash" displayName="flash" projectFiles="true">
-        <itemPath>../src/flash/sst25.c</itemPath>
-        <itemPath>../src/flash/flash_cmd.c</itemPath>
-      </logicalFolder>
       <logicalFolder name="mqtt" displayName="mqtt" projectFiles="true">
         <itemPath>../src/mqtt/mqtt_ha.c</itemPath>
       </logicalFolder>
@@ -858,6 +854,10 @@
         <itemPath>../src/radio/si4735_hal.c</itemPath>
         <itemPath>../src/radio/si4735_test.c</itemPath>
         <itemPath>../src/radio/rds.c</itemPath>
+      </logicalFolder>
+      <logicalFolder name="settings" displayName="settings" projectFiles="true">
+        <itemPath>../src/settings/json.c</itemPath>
+        <itemPath>../src/settings/settings.c</itemPath>
       </logicalFolder>
       <logicalFolder name="f3" displayName="third_party" projectFiles="true">
         <logicalFolder name="f1" displayName="wolfMQTT" projectFiles="true">
@@ -938,9 +938,9 @@
         <targetDevice>PIC32MX795F512L</targetDevice>
         <targetHeader></targetHeader>
         <targetPluginBoard></targetPluginBoard>
-        <platformTool>PICkit3PlatformTool</platformTool>
+        <platformTool>noID</platformTool>
         <languageToolchain>XC32</languageToolchain>
-        <languageToolchainVersion>4.35</languageToolchainVersion>
+        <languageToolchainVersion>6.00</languageToolchainVersion>
         <platform>2</platform>
       </toolsSet>
       <packs>
@@ -987,7 +987,7 @@
         <property key="generate-micro-compressed-code" value="false"/>
         <property key="isolate-each-function" value="true"/>
         <property key="make-warnings-into-errors" value="true"/>
-        <property key="optimization-level" value="-O1"/>
+        <property key="optimization-level" value="-Os"/>
         <property key="place-data-into-section" value="false"/>
         <property key="post-instruction-scheduling" value="default"/>
         <property key="pre-instruction-scheduling" value="default"/>

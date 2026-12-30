@@ -43,6 +43,13 @@
 #include "device.h"
 #include "plib_evic.h"
 
+// GCC 11+ (XC32 v5+) at -Os: IECx/IFSx and their CLR/SET registers are reached
+// by offset from IEC0/IFS0, which GCC sees as single 32-bit objects. The
+// registers do exist at those addresses, so this is a false positive.
+#if defined(__GNUC__) && (__GNUC__ >= 11)
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
+
 
 // *****************************************************************************
 // *****************************************************************************

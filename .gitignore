@@ -2,3 +2,4 @@
 /firmware/InternetRadio.X/build/
 /firmware/InternetRadio.X/debug/
 /firmware/InternetRadio.X/dist/
+/firmware/tools/xc32-gmp-shim/*.so

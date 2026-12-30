@@ -42,6 +42,12 @@ THAT YOU HAVE PAID DIRECTLY TO MICROCHIP FOR THIS SOFTWARE.
 
 #include "driver/ethmac/src/dynamic/drv_ethmac_lib.h"
 
+// GCC 9+ (XC32 v5+): the hardware descriptors are packed but always word
+// aligned, so taking the address of their status words is safe.
+#if defined(__GNUC__) && (__GNUC__ >= 9)
+#pragma GCC diagnostic ignored "-Waddress-of-packed-member"
+#endif
+
 // Function that adjusts the alignment of stack descriptor lists that need to be 16 bytes aligned!
 // This fixes a gcc allocation issue:
 //      not properly allocating aligned data in the stack!

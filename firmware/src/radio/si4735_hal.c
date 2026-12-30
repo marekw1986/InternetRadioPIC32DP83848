@@ -1,9 +1,9 @@
 /**
  * @file si4735_hal.c
- * @brief Platform Abstraction Layer ? PIC32MX / legacy Microchip plib.h
+ * @brief Platform Abstraction Layer ? PIC32MX
  *
- * @details I2C is implemented with the legacy Microchip Peripheral Library
- * (plib.h: I2CStart, I2CSendByte, I2CGetByte, etc.) on channel I2C1.
+ * @details I2C is implemented with the register-level helpers in i2c1_ll.h
+ * on channel I2C1 (the legacy plib.h is not shipped since XC32 v5).
  * I2C1 is assumed to already be configured and enabled by MHC-generated
  * code, so this file only performs transactions ? no module init/clock
  * setup is duplicated here. The SI4735 RST line is RF8; the optional mute
@@ -16,7 +16,7 @@
 #include "si4735_hal.h"
 
 #include "peripheral/coretimer/plib_coretimer.h"
-#include "plib.h"
+#include "i2c1_ll.h"
 
 #if SI4735_HAL_USE_RTOS
 #include "FreeRTOS.h"
@@ -87,8 +87,8 @@ static void _i2c_clear_errors(void)
 static bool _i2c_start(void)
 {
     _i2c_clear_errors();
-    WAIT_OR_FAIL(I2CBusIsIdle(I2C1) && ((I2C1CON & I2C_CON_BUSY_MASK) == 0));
-    if (I2CStart(I2C1) != I2C_SUCCESS)
+    WAIT_OR_FAIL(i2c1_bus_is_idle() && ((I2C1CON & I2C_CON_BUSY_MASK) == 0));
+    if (!i2c1_start())
         return false;
     /* The S bit is set as soon as SDA falls, but the START sequence only
      * ends when hardware clears SEN; writing TRN earlier is a write
@@ -102,12 +102,12 @@ fail:
 /** Send one byte; true only if it was sent and ACKed. */
 static bool _i2c_send(uint8_t data)
 {
-    if (I2CSendByte(I2C1, data) != I2C_SUCCESS)
+    if (!i2c1_send_byte(data))
         return false;
     /* TBF clears after the 8 data bits, TRSTAT after the ACK bit. Waiting
      * on both avoids reading a stale TRSTAT before transmission starts. */
     WAIT_OR_FAIL(!I2C1STATbits.TBF && !I2C1STATbits.TRSTAT);
-    return I2CByteWasAcknowledged(I2C1);
+    return i2c1_acked();
 fail:
     return false;
 }
@@ -116,12 +116,12 @@ fail:
 static bool _i2c_receive(uint8_t *data, bool ack)
 {
     WAIT_OR_FAIL((I2C1CON & I2C_CON_BUSY_MASK) == 0);
-    if (I2CReceiverEnable(I2C1, TRUE) != I2C_SUCCESS)
+    if (!i2c1_receiver_enable())
         return false;
-    WAIT_OR_FAIL(I2CReceivedDataIsAvailable(I2C1));
-    *data = I2CGetByte(I2C1);
-    I2CAcknowledgeByte(I2C1, ack ? TRUE : FALSE);
-    WAIT_OR_FAIL(I2CAcknowledgeHasCompleted(I2C1));
+    WAIT_OR_FAIL(i2c1_rx_available());
+    *data = i2c1_get_byte();
+    i2c1_ack_byte(ack);
+    WAIT_OR_FAIL(i2c1_ack_done());
     return true;
 fail:
     return false;
@@ -136,11 +136,11 @@ fail:
 static void _i2c_abort_read(void)
 {
     WAIT_OR_FAIL(!I2C1CONbits.RCEN);
-    if (I2CReceivedDataIsAvailable(I2C1))
-        (void)I2CGetByte(I2C1);
+    if (i2c1_rx_available())
+        (void)i2c1_get_byte();
     if (!I2C1CONbits.ACKEN) {
-        I2CAcknowledgeByte(I2C1, FALSE);
-        WAIT_OR_FAIL(I2CAcknowledgeHasCompleted(I2C1));
+        i2c1_ack_byte(false);
+        WAIT_OR_FAIL(i2c1_ack_done());
     }
     return;
 fail:
@@ -160,7 +160,7 @@ fail:
 static void _i2c_stop(void)
 {
     (void)_i2c_wait_idle();     /* try the STOP even if still busy */
-    I2CStop(I2C1);
+    i2c1_stop();
     WAIT_OR_FAIL(!I2C1CONbits.PEN);
     return;
 fail:
@@ -254,8 +254,8 @@ void hal_i2c_set_clock(uint32_t hz)
 {
     /* I2C1 is configured once by MHC-generated init code at the project's
      * chosen baud rate; this driver does not re-touch the peripheral's
-     * clock setup. If you need to change speed at runtime, call
-     * I2CSetFrequency(I2C1, <your PBCLK>, hz) here yourself. */
+     * clock setup. If you need to change speed at runtime,
+     * set I2C1BRG here yourself. */
     (void)hz;
 }
 
@@ -344,8 +344,7 @@ uint32_t hal_get_tick_ms(void)
 {
     /* Millisecond counter extended in software from the 32-bit core timer
      * (which wraps every ~107 s at 40 MHz). Works before and after the
-     * scheduler starts. Harmony's SYS_TIME is not used because its headers
-     * clash with plib.h (both define INT_SOURCE).
+     * scheduler starts. Independent of Harmony's SYS_TIME.
      *
      * A wrap between two calls more than ~107 s apart is lost, but that only
      * shifts the base: the driver uses this solely to time loops that call
