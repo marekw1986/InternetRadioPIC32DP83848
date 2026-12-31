@@ -227,8 +227,8 @@ static void VS1053_handle_player(void) {
 				if((uint32_t)(millis()-timer) > 5000)
 				{
 					SYS_CONSOLE_PRINT("Socket timeout\r\n");
-					StreamState = STREAM_HTTP_CLOSE;     //was StreamState--
-                    ReconnectStrategy = DO_NOT_RECONNECT;
+					StreamState = STREAM_HTTP_CLOSE;
+                    ReconnectStrategy = RECONNECT_WAIT_LONG;
 				}
 				break;
 			}
