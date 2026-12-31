@@ -121,12 +121,14 @@ static void VS1053_handle_player(void) {
             if(strlen(uri.server)) {
                 TCPIP_DNS_RESULT dnsres = TCPIP_DNS_Resolve(uri.server, TCPIP_DNS_TYPE_A);
                 if (dnsres < 0) {
-                    StreamState = STREAM_HOME;
-                    #ifdef USE_LCD_UI
-                    ui_clear_content_info();
-                    ui_clear_state_info();
-                    #endif
                     SYS_CONSOLE_PRINT("TCPIP_DNS_Resolve error %d\r\n", dnsres);
+                    // The failure stays in the DNS cache, a retry would only get it again
+                    TCPIP_DNS_RemoveEntry(uri.server);
+                    ReconnectStrategy = RECONNECT_WAIT_LONG;
+                    StreamState = STREAM_HTTP_CLOSE;
+                    #ifdef USE_LCD_UI
+                    ui_update_state_info(VS1053_get_state_description());
+                    #endif
                     break;
                 }
                 else if (dnsres == TCPIP_DNS_RES_NAME_IS_IPADDRESS) {
@@ -160,12 +162,14 @@ static void VS1053_handle_player(void) {
             // Wait for the DNS server to return the requested IP address
             TCPIP_DNS_RESULT dnsres = TCPIP_DNS_IsResolved(uri.server, &ServerAddress, TCPIP_DNS_TYPE_A);
             if (dnsres < 0) {
-                StreamState = STREAM_HOME;
-                #ifdef USE_LCD_UI
-                ui_clear_content_info();
-                ui_clear_state_info();
-                #endif
                 SYS_CONSOLE_PRINT("TCPIP_DNS_IsResolved error: %d\r\n", dnsres);
+                // The failure stays in the DNS cache, a retry would only get it again
+                TCPIP_DNS_RemoveEntry(uri.server);
+                ReconnectStrategy = RECONNECT_WAIT_LONG;
+                StreamState = STREAM_HTTP_CLOSE;
+                #ifdef USE_LCD_UI
+                ui_update_state_info(VS1053_get_state_description());
+                #endif
                 break;
             }
             else if ( dnsres == TCPIP_DNS_RES_PENDING) {
@@ -342,6 +346,9 @@ static void VS1053_handle_player(void) {
             // The loop above stops when there is no space for another full read
             if (get_remaining_space_in_ringbuffer() <= sizeof(data)) {
                 SYS_CONSOLE_PRINT("Buffer filled\r\n");
+                // The stream really works, so the next drop gets all the retries again.
+                // Not done on 200 OK: a server may accept and drop us every time.
+                ReconnectLimit = RECONNECT_LIMIT;
                 timer = millis();
                 StreamState = STREAM_HTTP_GET_DATA;
                 #ifdef USE_LCD_UI
