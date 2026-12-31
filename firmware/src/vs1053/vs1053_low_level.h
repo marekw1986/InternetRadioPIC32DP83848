@@ -62,6 +62,8 @@ bool VS1053_low_level_init(void);
    restarted. Otherwise each of them would wait, long enough for the watchdog. */
 bool VS1053_wait_ready(void);
 bool VS1053_has_failed(void);
+/* MIDI: a few bytes may be enough for seconds, so the chip is given much more time */
+void VS1053_set_slow_data(bool slow);
 void VS1053_soft_reset(void);
 uint16_t VS1053_read_register(uint8_t _reg);
 void VS1053_write_register(uint8_t _reg,uint16_t _value);

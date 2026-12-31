@@ -75,6 +75,8 @@ static StreamState_t StreamState = STREAM_HOME;
 static uint8_t consecutiveReadErrors = 0;
 static char file_path[SYS_FS_FILE_NAME_LEN + 1];    /* to open the file again after an error */
 static int32_t file_error_position;
+static bool is_midi = false;            /* the current file or stream */
+static bool end_fill_queued = false;    /* only MIDI */
 static uint32_t file_error_time;
 
 /* Playback interrupted by an announcement. An opened file stays opened, a
@@ -117,6 +119,8 @@ static void cancel_announcement(void);
 static void configure_line_in(void);
 static bool init_chip(void);
 static void end_decoding(bool whole_file);
+static void set_midi(const char* name);
+static void queue_end_fill_bytes(void);
 
 void VS1053_init(void) {
     VS1053_low_level_init();
@@ -186,6 +190,7 @@ static void VS1053_handle_player(void) {
         
         case STREAM_HTTP_BEGIN:
         {
+            set_midi(uri.file);
             // Obtain the IP address associated with the radio server
             if(strlen(uri.server)) {
                 TCPIP_DNS_RESULT dnsres = TCPIP_DNS_Resolve(uri.server, TCPIP_DNS_TYPE_A);
@@ -499,6 +504,7 @@ static void VS1053_handle_player(void) {
             
         case STREAM_FILE_FILL_BUFFER:
         {
+            end_fill_queued = false;
             while (get_remaining_space_in_ringbuffer() >= FILE_READ_MIN_SPACE) {
                 file_read_t ret = read_file();
                 if (ret == FILE_READ_END) { StreamState = STREAM_FILE_PLAY_REST; }
@@ -536,7 +542,8 @@ static void VS1053_handle_player(void) {
             feed_ret_t feed_ret = VS1053_feed_from_buffer();
             if (feed_ret == FEED_RET_BUFFER_EMPTY) {
                 //buffer empty
-            	VS1053_handle_end_of_file();
+                if (is_midi && !end_fill_queued) { queue_end_fill_bytes(); }
+                else { VS1053_handle_end_of_file(); }
             }
         	break;
         }
@@ -616,10 +623,33 @@ static bool init_chip(void) {
     return !VS1053_has_failed();
 }
 
-static void send_end_fill_bytes(uint16_t format) {
+static void set_midi(const char* name) {
+    const char* extension = strrchr(name, '.');
+    char ext_lower[5] = "";
+    if (extension != NULL && strlen(extension) < sizeof(ext_lower)) {
+        strcpy(ext_lower, extension);
+        to_lower(ext_lower);
+    }
+    is_midi = (strcmp(ext_lower, ".mid") == 0);
+    VS1053_set_slow_data(is_midi);
+}
+
+static uint8_t read_end_fill_byte(void) {
     VS1053_wait_ready();
     VS1053_write_register(SCI_WRAMADDR, END_FILL_BYTE_ADDRESS);
-    uint8_t value = (uint8_t)VS1053_read_register(SCI_WRAM);
+    return (uint8_t)VS1053_read_register(SCI_WRAM);
+}
+
+/* What is in the decoder may be played for a minute, so MIDI isn't ended by
+   end_decoding() alone, which would block the task for this time */
+static void queue_end_fill_bytes(void) {
+    uint8_t value = read_end_fill_byte();
+    for (uint16_t i = 0; i < END_FILL_LENGTH; i++) { write_byte_to_ringbuffer(value); }
+    end_fill_queued = true;
+}
+
+static void send_end_fill_bytes(uint16_t format) {
+    uint8_t value = read_end_fill_byte();
     VS1053_sdi_send_fill(value, (format == HDAT1_FLAC) ? END_FILL_LENGTH_FLAC : END_FILL_LENGTH);
 }
 
@@ -1175,6 +1205,7 @@ void VS1053_play_file (char* url) {
     if (strlen(url) < sizeof(file_path)) { strcpy(file_path, url); }
     else { file_path[0] = '\0'; }
 
+    set_midi(url);
     // MP3 and AAC frames can be found in the middle of a file, other formats need the header
     const char* extension = strrchr(url, '.');
     char ext_lower[5] = "";

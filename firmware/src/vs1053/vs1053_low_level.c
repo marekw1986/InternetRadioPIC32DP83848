@@ -14,6 +14,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "peripheral/coretimer/plib_coretimer.h"
+#include "peripheral/wdt/plib_wdt.h"
 #include "../common.h"
 
 #ifndef min
@@ -28,8 +29,11 @@
 #define READY_SPIN_US       100
 // Playing: DREQ stays low although the decoder should have used some data
 #define STUCK_TIME_MS       1000
+// Both of them for MIDI
+#define SLOW_DATA_TIMEOUT_MS 30000
 
 static bool chip_failed = false;
+static bool slow_data = false;
 
 // VS1053 SCI Write Command byte is 0x02
 #define VS_WRITE_COMMAND 0x02
@@ -86,6 +90,8 @@ static inline void data_mode_off(void);
 static uint8_t VS1053_SPI_transfer(uint8_t outB);
 
 bool VS1053_low_level_init(void) {
+    bool slow = slow_data;
+    slow_data = false;
     chip_failed = false;
 
     // Keep the chip in reset until we are ready
@@ -150,6 +156,7 @@ bool VS1053_low_level_init(void) {
     VS1053_printDetails();
     if (chip_failed) { return false; }
     SYS_CONSOLE_PRINT("VS1053 OK\r\n");
+    slow_data = slow;
     return true;
 }
 
@@ -243,7 +250,7 @@ feed_ret_t VS1053_feed_from_buffer (void) {
             was_busy = true;
             busy_since = now;
         }
-        else if ((uint32_t)(now - busy_since) > STUCK_TIME_MS) {
+        else if ((uint32_t)(now - busy_since) > (slow_data ? SLOW_DATA_TIMEOUT_MS : STUCK_TIME_MS)) {
             was_busy = false;
             chip_failed = true;
         }
@@ -284,15 +291,17 @@ bool VS1053_wait_ready(void) {
     if (chip_failed) { return false; }
     if (VS_DREQ_PIN) { return true; }
     uint32_t start = millis();
+    uint32_t timeout = slow_data ? SLOW_DATA_TIMEOUT_MS : READY_TIMEOUT_MS;
     uint32_t spin_start = CORETIMER_CounterGet();
     while (!VS_DREQ_PIN) {
-        if ((uint32_t)(millis() - start) > READY_TIMEOUT_MS) {
+        if ((uint32_t)(millis() - start) > timeout) {
             // This task may have been waiting for others and not for the chip
             if (VS_DREQ_PIN) { break; }
             chip_failed = true;
             return false;
         }
         if ((uint32_t)(CORETIMER_CounterGet() - spin_start) > READY_SPIN_US * (CORE_TIMER_FREQUENCY / 1000000)) {
+            if (slow_data) { WDT_Clear(); }     // called by the task that normally does it
             vTaskDelay(1);
         }
     }
@@ -301,6 +310,10 @@ bool VS1053_wait_ready(void) {
 
 bool VS1053_has_failed(void) {
     return chip_failed;
+}
+
+void VS1053_set_slow_data(bool slow) {
+    slow_data = slow;
 }
 
 static inline void control_mode_on(void) {
