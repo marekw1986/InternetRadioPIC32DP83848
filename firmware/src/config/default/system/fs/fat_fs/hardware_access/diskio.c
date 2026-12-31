@@ -10,6 +10,15 @@
 #include <string.h>
 #include "diskio.h"        /* FatFs lower layer API */
 #include "system/fs/sys_fs_media_manager.h"
+#include "FreeRTOS.h"
+#include "task.h"
+
+/* A wait for a drive is a busy loop. If the task that waits has a higher priority than
+   the USB host task, which may have been interrupted while sending its own command to the
+   drive, the drive would never be free again. So let others run when it takes longer. */
+#define DISK_WAIT_SPIN_TICKS    pdMS_TO_TICKS(10)
+/* Something is broken, stop letting others run: the watchdog will reset the device */
+#define DISK_WAIT_MAX_TICKS     pdMS_TO_TICKS(30000)
 
 typedef struct
 {
@@ -52,9 +61,18 @@ static DRESULT disk_checkCommandStatus(uint8_t pdrv)
     {
         /* process the read request by blocking on the task routine that process the
          I/O request */
+        TickType_t start = xTaskGetTickCount();
+        TickType_t last_pause = start;
         while (gSysFsDiskData[pdrv].commandStatus == SYS_FS_MEDIA_COMMAND_IN_PROGRESS)
         {
             SYS_FS_MEDIA_MANAGER_TransferTask (pdrv);
+
+            TickType_t now = xTaskGetTickCount();
+            if ((TickType_t)(now - last_pause) >= DISK_WAIT_SPIN_TICKS && (TickType_t)(now - start) < DISK_WAIT_MAX_TICKS)
+            {
+                vTaskDelay(1);
+                last_pause = xTaskGetTickCount();
+            }
         }
 
 
