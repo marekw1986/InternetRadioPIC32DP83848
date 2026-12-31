@@ -22,6 +22,13 @@
 
 #define vs1053_chunk_size 32
 
+// The longest normal waits are some tens of ms, when the FIFO is full and the bitrate is low
+#define READY_TIMEOUT_MS    500
+// Playing: DREQ stays low although the decoder should have used some data
+#define STUCK_TIME_MS       1000
+
+static bool chip_failed = false;
+
 // VS1053 SCI Write Command byte is 0x02
 #define VS_WRITE_COMMAND 0x02
 
@@ -70,14 +77,15 @@ const char * register_names[] =
 
 static void VS1053_print_byte_register(uint8_t reg);
 static void VS1053_printDetails(void);
-static inline void await_data_request(void);
 static inline void control_mode_on(void);
 static inline void control_mode_off(void);
 static inline void data_mode_on(void);
 static inline void data_mode_off(void);
 static uint8_t VS1053_SPI_transfer(uint8_t outB);
 
-void VS1053_low_level_init(void) {
+bool VS1053_low_level_init(void) {
+    chip_failed = false;
+
     // Keep the chip in reset until we are ready
     VS_RESET_TRIS = 0;
     VS_RESET_PIN = 0;
@@ -97,6 +105,7 @@ void VS1053_low_level_init(void) {
     vTaskDelay(1);
 
     // init SPI slow mode
+    SPI1CON = 0;        // it may be working in the fast mode
     //SPI configuration     
     SPI1CON = (_SPI1CON_ON_MASK  | _SPI1CON_CKE_MASK | _SPI1CON_MSTEN_MASK);    //8 bit master mode, CKE=1, CKP=0
     SPI1BRG = 79; //(GetPeripheralClock()-1ul)/2ul/250000;       //250 kHz  
@@ -124,19 +133,22 @@ void VS1053_low_level_init(void) {
     // soft reset
     VS1053_write_register(SCI_MODE, (1 << SM_SDINEW) | (1 << SM_RESET) );
     vTaskDelay(1);
-    await_data_request();
+    VS1053_wait_ready();
     // VS1053_write_register(SCI_CLOCKF,0xF800); // Experimenting with highest clock settings (it was from VS1053)
     VS1053_write_register(SCI_CLOCKF,0xE800); // New setting for VS1053
     vTaskDelay(1);
-    await_data_request();
+    VS1053_wait_ready();
 
     // Now you can set high speed SPI clock   
     SPI1CON = (_SPI1CON_ON_MASK  | _SPI1CON_CKE_MASK | _SPI1CON_MSTEN_MASK);    //8 bit master mode, CKE=1, CKP=0
     SPI1BRG = 2; //8MHz
 
+    if (chip_failed) { return false; }
     SYS_CONSOLE_PRINT("VS1053 Set\r\n");
     VS1053_printDetails();
+    if (chip_failed) { return false; }
     SYS_CONSOLE_PRINT("VS1053 OK\r\n");
+    return true;
 }
 
 void VS1053_soft_reset(void) {
@@ -145,11 +157,12 @@ void VS1053_soft_reset(void) {
        xDCS wiring does not support. */
     VS1053_write_register(SCI_MODE, (1 << SM_SDINEW) | (1 << SM_RESET));
     CORETIMER_DelayUs(2);
-    while(!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
 }
 
 uint16_t VS1053_read_register(uint8_t _reg) {
     uint16_t result;
+    if (chip_failed) { return 0; }
     control_mode_on();
     CORETIMER_DelayUs(1); // tXCSS
     VS1053_SPI_transfer(VS_READ_COMMAND); // Read operation
@@ -157,12 +170,13 @@ uint16_t VS1053_read_register(uint8_t _reg) {
     result = VS1053_SPI_transfer(0xff) << 8; // read high byte
     result |= VS1053_SPI_transfer(0xff); // read low byte
     CORETIMER_DelayUs(1); // tXCSH
-    await_data_request();
+    VS1053_wait_ready();
     control_mode_off();
     return result;
 }
 
 void VS1053_write_register(uint8_t _reg,uint16_t _value) {
+    if (chip_failed) { return; }
     control_mode_on();
     CORETIMER_DelayUs(1); //delay_us(1); // tXCSS
     VS1053_SPI_transfer(VS_WRITE_COMMAND); // Write operation
@@ -170,7 +184,7 @@ void VS1053_write_register(uint8_t _reg,uint16_t _value) {
     VS1053_SPI_transfer(_value >> 8); // Send hi byte
     VS1053_SPI_transfer(_value & 0xff); // Send lo byte
     CORETIMER_DelayUs(1); //delay_us(1); // tXCSH
-    await_data_request();
+    VS1053_wait_ready();
     control_mode_off();
 }
 
@@ -179,7 +193,7 @@ void VS1053_sdi_send_buffer(const uint8_t* data, int len) {
 
     data_mode_on();
     while ( len ) {
-        await_data_request();
+        if (!VS1053_wait_ready()) { break; }
         CORETIMER_DelayUs(3); //delay_us(3);
         chunk_length = min(len, vs1053_chunk_size);
         len -= chunk_length;
@@ -191,8 +205,9 @@ void VS1053_sdi_send_buffer(const uint8_t* data, int len) {
 void VS1053_sdi_send_chunk(const uint8_t* data, int len) {
     if (len > 32) return;
     data_mode_on();
-    await_data_request();
-    while ( len-- ) VS1053_SPI_transfer(*data++);
+    if (VS1053_wait_ready()) {
+        while ( len-- ) VS1053_SPI_transfer(*data++);
+    }
     data_mode_off();
 }
 
@@ -200,7 +215,7 @@ void VS1053_sdi_send_zeroes(int len) {
     int chunk_length;  
     data_mode_on();
     while ( len ) {
-        await_data_request();
+        if (!VS1053_wait_ready()) { break; }
         chunk_length = min(len,vs1053_chunk_size);
         len -= chunk_length;
         while ( chunk_length-- ) VS1053_SPI_transfer(0);
@@ -209,11 +224,27 @@ void VS1053_sdi_send_zeroes(int len) {
 }
 
 feed_ret_t VS1053_feed_from_buffer (void) {
+    static bool was_busy = false;
+    static uint32_t busy_since;
+    static uint32_t last_call;
     uint8_t data[32];
+    uint32_t now = millis();
 
+    if (chip_failed) { return FEED_RET_NO_DATA_NEEDED; }
     if (!VS_DREQ_PIN) {
+        // Nothing was checked during a break, so the time is counted from the beginning
+        if (!was_busy || (uint32_t)(now - last_call) > STUCK_TIME_MS/2) {
+            was_busy = true;
+            busy_since = now;
+        }
+        else if ((uint32_t)(now - busy_since) > STUCK_TIME_MS) {
+            was_busy = false;
+            chip_failed = true;
+        }
+        last_call = now;
         return FEED_RET_NO_DATA_NEEDED;
     }
+    was_busy = false;
 
     uint32_t timeout = millis();
     do {
@@ -238,13 +269,28 @@ static void VS1053_print_byte_register(uint8_t reg) {
 static void VS1053_printDetails(void) {
     SYS_CONSOLE_PRINT("VS1053 Configuration:\r\n");
     int i = 0;
-    while ( i <= SCI_num_registers ) {
+    while ( i <= SCI_num_registers && !chip_failed ) {
         VS1053_print_byte_register(i++);
     }
 }
 
-static inline void await_data_request(void) {
-    while ( !VS_DREQ_PIN );
+bool VS1053_wait_ready(void) {
+    if (chip_failed) { return false; }
+    if (VS_DREQ_PIN) { return true; }
+    uint32_t start = millis();
+    while (!VS_DREQ_PIN) {
+        if ((uint32_t)(millis() - start) > READY_TIMEOUT_MS) {
+            // This task may have been waiting for others and not for the chip
+            if (VS_DREQ_PIN) { break; }
+            chip_failed = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool VS1053_has_failed(void) {
+    return chip_failed;
 }
 
 static inline void control_mode_on(void) {

@@ -43,6 +43,15 @@ uint32_t uptime(void);
 time_t local_time(void);
 bool is_summer_time(time_t utc);
 
+/* Why the device was reset by the watchdog. The details are kept in RAM that isn't cleared
+   on reset. Addresses can be changed to lines of code with xc32-addr2line and the .elf file
+   of the same build. */
+void reset_info_print(uint32_t rcon);       // at startup, also starts watching the main task
+void reset_info_app_alive(void);            // called by the main task when it clears the watchdog
+void reset_info_save_exception(uint32_t code, uint32_t address);
+void reset_info_save_stack_overflow(TaskHandle_t task, const char* name);
+void reset_info_save_no_memory(void);
+
 void to_lower(char *str);
 uint8_t is_audio_file (char* name);
 #ifdef	__cplusplus

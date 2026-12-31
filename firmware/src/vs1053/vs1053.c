@@ -38,6 +38,7 @@
 
 #define RECONNECT_LIMIT 3
 #define CMD_QUEUE_TIMEOUT_MS 10
+#define CHIP_RESTART_PERIOD_MS 5000     // if it still doesn't work
 
 QueueHandle_t vsQueueHandle;
 
@@ -91,13 +92,15 @@ static uint16_t count_audio_files_in_dir(const char* path);
 static void VS1053_handle_player(void);
 static void handle_announcement(void);
 static void announce(char* url, uint8_t volume);
+static void set_vol_register(uint8_t vol);
 static uint8_t VS1053_volume_to_att(uint8_t vol);
 static void cancel_announcement(void);
+static void configure_line_in(void);
 
 void VS1053_init(void) {
     VS1053_low_level_init();
     VS1053B_apply_patch();
-    while ( !VS_DREQ_PIN ) {};
+    VS1053_wait_ready();    // if it doesn't work, VS1053_handle() tries again
     vsQueueHandle = xQueueCreate(16, sizeof(vs1053cmd_t));
     if (vsQueueHandle == NULL) {
         SYS_CONSOLE_PRINT("ERROR: Can't create VS queue\r\n");
@@ -389,6 +392,7 @@ static void VS1053_handle_player(void) {
                     timer = millis();
                     write_array_to_ringbuffer(data, w);
                 }
+                else { break; }
                 if (VS_DREQ_PIN) break;
                 taskYIELD();
             }
@@ -564,7 +568,48 @@ static void VS1053_handle_player(void) {
 	}
 }
 
+/* A stream is connected again. A file goes on if the decoder can start in the middle of it. */
+static void restart_chip(void) {
+    static uint32_t last_failure;
+    static bool still_failed = false;
+
+    if (still_failed && (uint32_t)(millis() - last_failure) < CHIP_RESTART_PERIOD_MS) { return; }
+    SYS_CONSOLE_PRINT("VS1053 doesn't respond, restarting it (state %d)\r\n", StreamState);
+    if (VS1053_low_level_init()) {
+        VS1053B_apply_patch();
+        if (line_in_active) { configure_line_in(); }
+        else { set_vol_register((interrupted && announcement_volume != 0) ? announcement_volume : last_volume); }
+    }
+    still_failed = VS1053_has_failed();
+    if (still_failed) {
+        last_failure = millis();
+        SYS_CONSOLE_PRINT("VS1053 can't be restarted\r\n");
+        VS1053_fullStop();
+        return;
+    }
+
+    if (interrupted) { return; }    // the announcement goes on
+    switch (StreamState) {
+        case STREAM_HTTP_FILL_BUFFER:
+        case STREAM_HTTP_GET_DATA:
+            ReconnectStrategy = RECONNECT_WAIT_SHORT;
+            StreamState = STREAM_HTTP_CLOSE;
+            break;
+        case STREAM_FILE_FILL_BUFFER:
+        case STREAM_FILE_GET_DATA:
+            if (!file_can_be_resumed) {
+                SYS_CONSOLE_PRINT("The rest of the file is skipped\r\n");
+                ringbuffer_clear();
+                StreamState = STREAM_FILE_PLAY_REST;
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 void VS1053_handle(void) {
+    if (VS1053_has_failed()) { restart_chip(); }
     handle_announcement();
     /* Sending a request starts the header parser, which may be in use */
     if (!interrupted && !(StreamState == STREAM_HTTP_SEND_REQUEST && announcement_uses_parser())) {
@@ -1267,14 +1312,14 @@ void VS1053_fullStop(void) {
 
 void VS1053_startRecordingPCM(void) {
     VS1053_soft_reset();
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
     VS1053_write_register(SCI_AICTRL0, 48000); // Sample rate
     VS1053_write_register(SCI_AICTRL1, 0); // Recording gain : 1024 : 1.If 0, use AGC
     VS1053_write_register(SCI_AICTRL2, 4096); // Maximum AGC level: 1024 = 1. Only used if SCI_AICTRL1 is set to 0.
     VS1053_write_register(SCI_AICTRL3, 4); //joint stereo AGC + LINEAR PCM
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
     VS1053_write_register(SCI_MODE, (1 << SM_RESET) | (1 << SM_ADPCM) | (1 << SM_LINE_IN) | (1 << SM_SDINEW));
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
 }
 
 void VS1053_stopRecordingPCM(void) {
@@ -1403,25 +1448,11 @@ static void get_uri_from_stream_id(uint16_t id, uri_t* uri) {
     }
 }
 
-/*
- * VS1053_startLineInPassthrough()
- *
- * Stops any current playback and configures the VS1053b for line-in
- * monitoring: ADC records from LINE1 and the signal is routed back to
- * the DAC output via the hardware DAC_VOL register (§10.8.7).
- *
- * There is NO hardware analog bypass on VS1053b.  The only supported
- * monitoring path is: LINE1 ? ADC ? DSP (ADPCM/PCM record mode) ? DAC.
- * The DSP must therefore be kept in PCM recording mode while monitoring.
- *
- * Call VS1053_stopLineInPassthrough() to return to normal decode mode.
- */
-void VS1053_startLineInPassthrough(void) {
-    VS1053_fullStop();
-
+/* The chip setup only, also after a restart of the chip */
+static void configure_line_in(void) {
     /* Soft reset ? known state.  Does NOT reset SCI_VOL (§9.6.11). */
     VS1053_soft_reset();
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
 
     /* Sample rate for the ADC (must be set BEFORE activating ADPCM mode,
        as it is only read at recording startup ? §10.8.1). */
@@ -1439,7 +1470,7 @@ void VS1053_startLineInPassthrough(void) {
        AICTRL3 bit  [2]:    1 = LINEAR PCM (not IMA ADPCM)
        All other bits must be 0 (§10.8.1). */
     VS1053_write_register(SCI_AICTRL3, (1 << 2)); /* = 0x0004 */
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
 
     /* Activate PCM recording mode via SM_RESET | SM_ADPCM | SM_LINE1.
      *   SM_RESET  (bit 2)  ? required to latch the AICTRL0/3 values
@@ -1453,14 +1484,14 @@ void VS1053_startLineInPassthrough(void) {
         (1 << SM_LINE_IN)  |
         (1 << SM_SDINEW)
     );
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
 
     /*
      * Load the VS1053b patches package, which includes the IMA ADPCM
      * encoder fix the datasheet requires for recording (§10.8.1).
      */
     VS1053B_apply_patch();
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
 
     /*
      * Set the monitoring level via the hardware DAC_VOL register (§10.8.7):
@@ -1469,6 +1500,24 @@ void VS1053_startLineInPassthrough(void) {
      */
     line_in_active = true;
     VS1053_write_dac_vol(VS1053_att_to_dac_vol(VS1053_volume_to_att(last_volume)));
+}
+
+/*
+ * VS1053_startLineInPassthrough()
+ *
+ * Stops any current playback and configures the VS1053b for line-in
+ * monitoring: ADC records from LINE1 and the signal is routed back to
+ * the DAC output via the hardware DAC_VOL register (§10.8.7).
+ *
+ * There is NO hardware analog bypass on VS1053b.  The only supported
+ * monitoring path is: LINE1 ? ADC ? DSP (ADPCM/PCM record mode) ? DAC.
+ * The DSP must therefore be kept in PCM recording mode while monitoring.
+ *
+ * Call VS1053_stopLineInPassthrough() to return to normal decode mode.
+ */
+void VS1053_startLineInPassthrough(void) {
+    VS1053_fullStop();
+    configure_line_in();
 
     StreamState = STREAM_HOME;
 
@@ -1501,11 +1550,11 @@ void VS1053_stopLineInPassthrough(void) {
     /* Soft reset with SM_ADPCM/SM_LINE1 cleared -> back to decode mode
        (SM_SDINEW stays set, see VS1053_soft_reset()). */
     VS1053_soft_reset();
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
 
     /* Patches are lost on reset: load them again for normal decoding. */
     VS1053B_apply_patch();
-    while (!VS_DREQ_PIN) {}
+    VS1053_wait_ready();
 
     line_in_active = false;
     VS1053_setVolume(last_volume);  /* restore SCI_VOL */

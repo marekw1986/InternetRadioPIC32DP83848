@@ -2,6 +2,7 @@
 #define _VS1053_LOW_LEVEL_H_
 
 #include <stdint.h>
+#include <stdbool.h>
 
 #define VS_DREQ_TRIS    TRISCbits.TRISC1
 #define VS_DREQ_PIN     PORTCbits.RC1       //It is input!
@@ -55,7 +56,12 @@ typedef enum {
     FEED_RET_ERR_TMOUT
 } feed_ret_t;
 
-void VS1053_low_level_init(void);
+/* Also restarts the chip when it has stopped responding. Returns false if it doesn't work. */
+bool VS1053_low_level_init(void);
+/* Once the chip doesn't get ready in time, all other functions do nothing until it is
+   restarted. Otherwise each of them would wait, long enough for the watchdog. */
+bool VS1053_wait_ready(void);
+bool VS1053_has_failed(void);
 void VS1053_soft_reset(void);
 uint16_t VS1053_read_register(uint8_t _reg);
 void VS1053_write_register(uint8_t _reg,uint16_t _value);

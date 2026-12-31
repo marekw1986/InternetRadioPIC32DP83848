@@ -68,8 +68,180 @@ time_t local_time(void) {
     return local;
 }
 
+/*
+ * Reset info
+ *
+ * A crash and a hang end in the same way: the watchdog resets the device. What happened is
+ * saved here first and printed after the restart.
+ */
+
+#define RESET_INFO_MAGIC        0x52535431
+#define RESET_INFO_CALLS        12
+#define RESET_INFO_SCAN_WORDS   400
+/* The watchdog period is 4 s, but its oscillator isn't accurate. What the main task does is
+   saved again and again until the reset, so the last one counts. */
+#define HANG_TIME_MS            2500
+#define HANG_SAVE_PERIOD_MS     100
+
+#define RAM_SIZE                0x20000u
+#define FLASH_BEGIN             0x9D000000u
+#define FLASH_END               0x9D080000u
+
+/* Words in the context saved by FreeRTOS, see portSAVE_CONTEXT */
+#define CONTEXT_RA              30
+#define CONTEXT_EPC             31
+
+typedef enum {RESET_INFO_NONE = 0, RESET_INFO_HANG, RESET_INFO_EXCEPTION, RESET_INFO_STACK_OVERFLOW, RESET_INFO_NO_MEMORY} reset_info_kind_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t kind;
+    uint32_t code;                      // exceptions only
+    uint32_t bad_address;               // exceptions only
+    uint32_t address;
+    uint32_t in_interrupt;
+    uint32_t uptime;
+    uint32_t calls[RESET_INFO_CALLS];   // the most recent first, 0 if there are less of them
+    char task[configMAX_TASK_NAME_LEN];
+} reset_info_t;
+
+static reset_info_t reset_info __attribute__((persistent));
+static volatile uint32_t app_alive_time;
+static volatile bool app_watched = false;
+
+extern TaskHandle_t xAPP_Tasks;
+extern volatile UBaseType_t uxInterruptNesting;
+extern UBaseType_t uxSavedTaskStackPointer;
+
+static bool is_ram_word(uint32_t address) {
+    uint32_t segment = address & 0xE0000000u;
+    return (segment == 0x80000000u || segment == 0xA0000000u) && (address & 0x1FFFFFFFu) < RAM_SIZE && (address & 3u) == 0;
+}
+
+/* A return address points 8 bytes after an instruction that calls a function */
+static bool is_return_address(uint32_t address) {
+    if (address < FLASH_BEGIN + 8 || address >= FLASH_END || (address & 3u) != 0) { return false; }
+    uint32_t instruction = *(const uint32_t*)(address - 8);
+    uint32_t opcode = instruction >> 26;
+    return opcode == 3                                                      // jal
+        || (opcode == 0 && (instruction & 0x3Fu) == 9)                      // jalr
+        || (opcode == 1 && ((instruction >> 16) & 0x1Eu) == 0x10);          // bltzal, bgezal (bal)
+}
+
+/* There are no frame pointers, so take everything on the stack that looks like a return
+   address. Some of them may be left by functions that have already ended. */
+static void save_calls(uint32_t sp) {
+    int count = 0;
+    for (int i = 0; i < RESET_INFO_SCAN_WORDS && count < RESET_INFO_CALLS; i++, sp += 4) {
+        if (!is_ram_word(sp)) { break; }
+        uint32_t value = *(const volatile uint32_t*)sp;
+        if (is_return_address(value)) { reset_info.calls[count++] = value; }
+    }
+    while (count < RESET_INFO_CALLS) { reset_info.calls[count++] = 0; }
+}
+
+static void save_task_name(const char* name) {
+    strncpy(reset_info.task, name, sizeof(reset_info.task) - 1);
+    reset_info.task[sizeof(reset_info.task) - 1] = '\0';
+}
+
+/* Returns false if a crash has been saved already: only the first one matters, others may
+   be caused by saving it */
+static bool begin_crash_info(reset_info_kind_t kind, uint32_t address) {
+    if (reset_info.magic == RESET_INFO_MAGIC && reset_info.kind > RESET_INFO_HANG) { return false; }
+    memset(&reset_info, 0x00, sizeof(reset_info));
+    reset_info.kind = kind;
+    reset_info.address = address;
+    reset_info.uptime = upt;
+    reset_info.in_interrupt = (uxInterruptNesting != 0);
+    reset_info.magic = RESET_INFO_MAGIC;
+    return true;
+}
+
+void reset_info_save_exception(uint32_t code, uint32_t address) {
+    if (!begin_crash_info(RESET_INFO_EXCEPTION, address)) { return; }
+    reset_info.code = code;
+    reset_info.bad_address = _CP0_GET_BADVADDR();
+    if (xTaskGetCurrentTaskHandle() != NULL) { save_task_name(pcTaskGetName(NULL)); }
+    save_calls((uint32_t)__builtin_frame_address(0));
+}
+
+void reset_info_save_stack_overflow(TaskHandle_t task, const char* name) {
+    if (!begin_crash_info(RESET_INFO_STACK_OVERFLOW, 0)) { return; }
+    save_task_name(name);
+    save_calls(*(const uint32_t*)task);     // TCB begins with the stack pointer
+}
+
+void reset_info_save_no_memory(void) {
+    if (!begin_crash_info(RESET_INFO_NO_MEMORY, 0)) { return; }
+    if (xTaskGetCurrentTaskHandle() != NULL) { save_task_name(pcTaskGetName(NULL)); }
+    save_calls((uint32_t)__builtin_frame_address(0));
+}
+
+/* Called from the timer interrupt, which has the lowest priority: it never interrupts others */
+static void save_hang_info(void) {
+    if (reset_info.magic == RESET_INFO_MAGIC && reset_info.kind > RESET_INFO_HANG) { return; }
+    bool is_running = (xTaskGetCurrentTaskHandle() == xAPP_Tasks);
+    /* A task that isn't running has its context saved where its TCB points */
+    uint32_t context = is_running ? uxSavedTaskStackPointer : *(const uint32_t*)xAPP_Tasks;
+    if (!is_ram_word(context)) { return; }
+
+    reset_info.magic = 0;                   // not complete, the reset may come at any time
+    reset_info.kind = RESET_INFO_HANG;
+    reset_info.code = is_running;
+    reset_info.bad_address = 0;
+    reset_info.address = ((const uint32_t*)context)[CONTEXT_EPC];
+    reset_info.in_interrupt = 0;
+    reset_info.uptime = upt;
+    save_task_name(pcTaskGetName(NULL));
+    save_calls(context + CONTEXT_RA * 4);
+    reset_info.magic = RESET_INFO_MAGIC;
+}
+
+void reset_info_app_alive(void) {
+    app_alive_time = milliseconds;
+    if (reset_info.kind == RESET_INFO_HANG) { reset_info.kind = RESET_INFO_NONE; }  // it was only slow
+}
+
+void reset_info_print(uint32_t rcon) {
+    static const char* const kinds[] = {"", "main task hung", "exception", "stack overflow", "no memory for FreeRTOS"};
+    bool power_on = (rcon & (_RCON_POR_MASK | _RCON_BOR_MASK)) != 0;    // RAM content is random
+    bool watchdog = (rcon & _RCON_WDTO_MASK) != 0;
+    bool valid = !power_on && reset_info.magic == RESET_INFO_MAGIC
+              && reset_info.kind > RESET_INFO_NONE && reset_info.kind <= RESET_INFO_NO_MEMORY;
+
+    if (watchdog && valid) {
+        reset_info.task[sizeof(reset_info.task) - 1] = '\0';
+        SYS_CONSOLE_PRINT("Reset cause: %s after %u s, task %s%s\r\n", kinds[reset_info.kind], (unsigned int)reset_info.uptime,
+                          reset_info.task, reset_info.in_interrupt ? ", in an interrupt" : "");
+        if (reset_info.kind == RESET_INFO_EXCEPTION) {
+            SYS_CONSOLE_PRINT("Exception code %u, bad address 0x%08x\r\n", (unsigned int)reset_info.code, (unsigned int)reset_info.bad_address);
+        }
+        if (reset_info.kind == RESET_INFO_HANG && !reset_info.code) {
+            SYS_CONSOLE_PRINT("The main task was waiting, the task above was running\r\n");
+        }
+        char line[(RESET_INFO_CALLS + 1) * 11 + 1];
+        int len = snprintf(line, sizeof(line), "0x%08x", (unsigned int)reset_info.address);
+        for (int i = 0; i < RESET_INFO_CALLS && reset_info.calls[i] != 0; i++) {
+            len += snprintf(&line[len], sizeof(line) - len, " 0x%08x", (unsigned int)reset_info.calls[i]);
+        }
+        SYS_CONSOLE_PRINT("Code addresses: %s\r\n", line);
+    }
+    else if (watchdog) {
+        SYS_CONSOLE_PRINT("Reset cause: watchdog, no details (interrupts were probably disabled)\r\n");
+    }
+
+    memset(&reset_info, 0x00, sizeof(reset_info));
+    app_alive_time = milliseconds;
+    app_watched = true;
+}
+
 void timer_callback(uint32_t status, uintptr_t context) {
     milliseconds++;
+    if (app_watched) {
+        uint32_t silence = milliseconds - app_alive_time;
+        if (silence >= HANG_TIME_MS && silence % HANG_SAVE_PERIOD_MS == 0) { save_hang_info(); }
+    }
     if ( (milliseconds%1000) == 0 ) {
         upt++;
     }

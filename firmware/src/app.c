@@ -257,6 +257,7 @@ void APP_Tasks ( void )
         {
             SYS_CONSOLE_PRINT("Initializing user app\r\n");
             SYS_CONSOLE_PRINT("RCON: %d\r\n", RCON);
+            reset_info_print(RCON);
             RCON = 0;
             lcd_init();
             lcd_cls();
@@ -371,6 +372,7 @@ void APP_Tasks ( void )
         }
     }
     WDT_Clear();
+    reset_info_app_alive();
     vTaskDelay(1);
 }
 
