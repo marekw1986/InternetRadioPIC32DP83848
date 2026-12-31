@@ -8,7 +8,7 @@
 #define RING_BUFFER_SIZE 1024
 #endif
 
-static uint8_t buffer[RING_BUFFER_SIZE];
+static uint8_t buffer[RING_BUFFER_SIZE] __attribute__((aligned(4)));
 static volatile uint16_t head = 0;
 static volatile uint16_t tail = 0;
 
@@ -64,6 +64,17 @@ uint16_t write_array_to_ringbuffer(const uint8_t *data, uint16_t len) {
         written++;
     }
     return written;
+}
+
+uint8_t* ringbuffer_get_free_area(uint16_t* len) {
+    uint16_t free_space = get_remaining_space_in_ringbuffer();
+    uint16_t to_end = RING_BUFFER_SIZE - head;
+    *len = (free_space < to_end) ? free_space : to_end;
+    return &buffer[head];
+}
+
+void ringbuffer_commit(uint16_t len) {
+    head = (head + len) & RB_MASK;
 }
 
 uint8_t read_byte_from_ringbuffer(void) {

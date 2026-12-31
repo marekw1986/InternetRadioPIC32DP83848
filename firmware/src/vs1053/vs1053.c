@@ -39,6 +39,16 @@
 #define RECONNECT_LIMIT 3
 #define CMD_QUEUE_TIMEOUT_MS 10
 #define CHIP_RESTART_PERIOD_MS 5000     // if it still doesn't work
+// With less data in the ring buffer it is refilled even if the decoder is waiting.
+// One read per call isn't enough for high bitrates (FLAC).
+#define REFILL_LEVEL 2048
+#define FILE_SECTOR_SIZE 512
+// A USB drive needs a few ms for each read, so many sectors are read at once
+#define FILE_READ_MAX 4096
+#define FILE_READ_MIN_SPACE 2048
+// A drive that was lost needs about 2 s to be mounted again
+#define FILE_RETRY_PERIOD_MS 500
+#define FILE_RETRY_LIMIT 13
 
 QueueHandle_t vsQueueHandle;
 
@@ -57,6 +67,9 @@ static bool line_in_active = false;     /* VS1053 in PCM record/monitor mode */
 
 static StreamState_t StreamState = STREAM_HOME;
 static uint8_t consecutiveReadErrors = 0;
+static char file_path[SYS_FS_FILE_NAME_LEN + 1];    /* to open the file again after an error */
+static int32_t file_error_position;
+static uint32_t file_error_time;
 
 /* Playback interrupted by an announcement. An opened file stays opened, a
    stream is closed and played again from the list. */
@@ -106,6 +119,51 @@ void VS1053_init(void) {
         SYS_CONSOLE_PRINT("ERROR: Can't create VS queue\r\n");
         while(1);
     }
+}
+
+/* FatFs doesn't read from a file any more after one error, it must be opened again */
+static bool reopen_file(void) {
+    if (fsrc != SYS_FS_HANDLE_INVALID) {
+        SYS_FS_FileClose(fsrc);
+        fsrc = SYS_FS_HANDLE_INVALID;
+    }
+    if (file_path[0] == '\0') { return false; }
+    fsrc = SYS_FS_FileOpen(file_path, SYS_FS_FILE_OPEN_READ);
+    if (fsrc == SYS_FS_HANDLE_INVALID) { return false; }
+    return SYS_FS_FileSeek(fsrc, file_error_position, SYS_FS_SEEK_SET) != -1;
+}
+
+typedef enum {FILE_READ_OK = 0, FILE_READ_END, FILE_READ_ERROR} file_read_t;
+
+/* Reads a part of the file directly to the ring buffer, which can't be full */
+static file_read_t read_file(void) {
+    uint16_t len;
+    size_t br = (size_t)-1;
+
+    if (consecutiveReadErrors > 0) {
+        if (consecutiveReadErrors > 1 && (uint32_t)(millis() - file_error_time) < FILE_RETRY_PERIOD_MS) { return FILE_READ_ERROR; }
+    }
+    else { file_error_position = SYS_FS_FileTell(fsrc); }
+
+    if (consecutiveReadErrors == 0 || reopen_file()) {
+        uint8_t* area = ringbuffer_get_free_area(&len);
+        if (len > FILE_READ_MAX) { len = FILE_READ_MAX; }
+        if (len > FILE_SECTOR_SIZE) { len -= len % FILE_SECTOR_SIZE; }
+        br = SYS_FS_FileRead(fsrc, area, len);
+    }
+    if (br == (size_t)-1) {
+        consecutiveReadErrors++;
+        file_error_time = millis();
+        SYS_CONSOLE_PRINT("File read error %d at %d (%d)\r\n", SYS_FS_FileError(fsrc), (int)file_error_position, consecutiveReadErrors);
+        if (consecutiveReadErrors > FILE_RETRY_LIMIT) {
+            SYS_CONSOLE_PRINT("The rest of the file can't be read\r\n");
+            return FILE_READ_END;
+        }
+        return FILE_READ_ERROR;
+    }
+    consecutiveReadErrors = 0;
+    ringbuffer_commit(br);
+    return (br < len) ? FILE_READ_END : FILE_READ_OK;
 }
 
 static void VS1053_handle_player(void) {
@@ -393,7 +451,7 @@ static void VS1053_handle_player(void) {
                     write_array_to_ringbuffer(data, w);
                 }
                 else { break; }
-                if (VS_DREQ_PIN) break;
+                if (VS_DREQ_PIN && get_num_of_bytes_in_ringbuffer() >= REFILL_LEVEL) break;
                 taskYIELD();
             }
             
@@ -433,24 +491,10 @@ static void VS1053_handle_player(void) {
             
         case STREAM_FILE_FILL_BUFFER:
         {
-            uint8_t data[512];
-            while (get_remaining_space_in_ringbuffer() > sizeof(data)) {
-                size_t br = SYS_FS_FileRead(fsrc, data, sizeof(data));
-                if (br != -1) {
-                    consecutiveReadErrors = 0;
-                    if (br != 0) { write_array_to_ringbuffer(data, br); }
-                    if (br < 32) {  //end of file
-                        StreamState = STREAM_FILE_PLAY_REST;
-                        break;
-                    }
-                }
-                else {
-                    consecutiveReadErrors++;
-                    if (consecutiveReadErrors > 50) {
-                        StreamState = STREAM_FILE_PLAY_REST;
-                    }
-                    break;
-                }
+            while (get_remaining_space_in_ringbuffer() >= FILE_READ_MIN_SPACE) {
+                file_read_t ret = read_file();
+                if (ret == FILE_READ_END) { StreamState = STREAM_FILE_PLAY_REST; }
+                if (ret != FILE_READ_OK) break;
                 taskYIELD();
             }
             if (StreamState == STREAM_FILE_PLAY_REST) break;
@@ -463,25 +507,11 @@ static void VS1053_handle_player(void) {
             
         case STREAM_FILE_GET_DATA:
         {
-            uint8_t data[512];
-            while (get_remaining_space_in_ringbuffer() > sizeof(data)) {
-                int br = SYS_FS_FileRead(fsrc, data, sizeof(data));
-                if ( br != -1 ) {
-                    consecutiveReadErrors = 0;
-                    if (br) {write_array_to_ringbuffer(data, br); }
-                    if (br < 32) {     //end of file
-                        StreamState = STREAM_FILE_PLAY_REST;
-                        break;
-                    }
-                    if (VS_DREQ_PIN) break;
-                }
-                else {
-                    consecutiveReadErrors++;
-                    if (consecutiveReadErrors > 50) {
-                        StreamState = STREAM_FILE_PLAY_REST;
-                    }
-                    break;
-                }
+            while (get_remaining_space_in_ringbuffer() >= FILE_READ_MIN_SPACE) {
+                file_read_t ret = read_file();
+                if (ret == FILE_READ_END) { StreamState = STREAM_FILE_PLAY_REST; }
+                if (ret != FILE_READ_OK) break;
+                if (VS_DREQ_PIN && get_num_of_bytes_in_ringbuffer() >= REFILL_LEVEL) break;
                 taskYIELD();
             }
             if (StreamState == STREAM_FILE_PLAY_REST) break;
@@ -706,7 +736,8 @@ static void interrupt_playback(void) {
         if (file_can_be_resumed) {
             /* What is in the ring buffer hasn't been played yet */
             int32_t position = SYS_FS_FileTell(fsrc) - get_num_of_bytes_in_ringbuffer();
-            if (position > 0) { resume_position = position; }
+            /* Whole sectors are read faster */
+            if (position > 0) { resume_position = position - position % FILE_SECTOR_SIZE; }
         }
         VS1053_stopPlaying();
     }
@@ -922,14 +953,15 @@ static void VS1053_handle_end_of_file (void) {
         VS1053_play_next_audio_file_from_directory();   //it handles loops
     }
     else {
-        if (loop_flag) {
+        /* It can't be rewound after a read error */
+        res = loop_flag ? SYS_FS_FileSeek(fsrc, 0, SYS_FS_SEEK_SET) : -1;
+        if (res != -1) {
             SYS_CONSOLE_PRINT("Loop flag set - rewinding\r\n");
-            res = SYS_FS_FileSeek(fsrc, 0, SYS_FS_SEEK_SET);
-            if (res == -1) SYS_DEBUG_PRINT(SYS_ERROR_ERROR, "f_lseek ERROR\r\n");
+            consecutiveReadErrors = 0;
             StreamState = STREAM_FILE_FILL_BUFFER;
         }
         else {
-            SYS_CONSOLE_PRINT("Loop flag cleared - closing file\r\n");
+            SYS_CONSOLE_PRINT("End of file - closing it\r\n");
             if (fsrc != SYS_FS_HANDLE_INVALID) {
                 SYS_FS_FileClose(fsrc);
                 fsrc = SYS_FS_HANDLE_INVALID;
@@ -1080,6 +1112,9 @@ void VS1053_play_file (char* url) {
         return;
     }
     
+    if (strlen(url) < sizeof(file_path)) { strcpy(file_path, url); }
+    else { file_path[0] = '\0'; }
+
     // MP3 and AAC frames can be found in the middle of a file, other formats need the header
     const char* extension = strrchr(url, '.');
     char ext_lower[5] = "";

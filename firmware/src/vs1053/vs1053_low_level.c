@@ -24,6 +24,8 @@
 
 // The longest normal waits are some tens of ms, when the FIFO is full and the bitrate is low
 #define READY_TIMEOUT_MS    500
+// Register accesses normally end within this time, a longer wait lets other tasks work
+#define READY_SPIN_US       100
 // Playing: DREQ stays low although the decoder should have used some data
 #define STUCK_TIME_MS       1000
 
@@ -278,12 +280,16 @@ bool VS1053_wait_ready(void) {
     if (chip_failed) { return false; }
     if (VS_DREQ_PIN) { return true; }
     uint32_t start = millis();
+    uint32_t spin_start = CORETIMER_CounterGet();
     while (!VS_DREQ_PIN) {
         if ((uint32_t)(millis() - start) > READY_TIMEOUT_MS) {
             // This task may have been waiting for others and not for the chip
             if (VS_DREQ_PIN) { break; }
             chip_failed = true;
             return false;
+        }
+        if ((uint32_t)(CORETIMER_CounterGet() - spin_start) > READY_SPIN_US * (CORE_TIMER_FREQUENCY / 1000000)) {
+            vTaskDelay(1);
         }
     }
     return true;
