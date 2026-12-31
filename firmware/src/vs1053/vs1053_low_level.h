@@ -36,7 +36,7 @@
 #define SM_DIFF             0
 #define SM_LAYER12          1
 #define SM_RESET            2
-#define SM_OUTOFWAV         3
+#define SM_CANCEL           3       // SM_OUTOFWAV in older chips
 #define SM_EARSPEAKER_LO    4
 #define SM_TESTS            5
 #define SM_STREAM           6
@@ -68,6 +68,7 @@ void VS1053_write_register(uint8_t _reg,uint16_t _value);
 void VS1053_sdi_send_buffer(const uint8_t* data, int len);
 void VS1053_sdi_send_chunk(const uint8_t* data, int len);
 void VS1053_sdi_send_zeroes(int len);
+void VS1053_sdi_send_fill(uint8_t value, int len);
 feed_ret_t VS1053_feed_from_buffer (void);
 //void VS1053_loadUserCode(const uint16_t* buf, size_t len);
 

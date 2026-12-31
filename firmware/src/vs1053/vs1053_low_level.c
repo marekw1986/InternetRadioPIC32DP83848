@@ -214,13 +214,17 @@ void VS1053_sdi_send_chunk(const uint8_t* data, int len) {
 }
 
 void VS1053_sdi_send_zeroes(int len) {
+    VS1053_sdi_send_fill(0, len);
+}
+
+void VS1053_sdi_send_fill(uint8_t value, int len) {
     int chunk_length;  
     data_mode_on();
     while ( len ) {
         if (!VS1053_wait_ready()) { break; }
         chunk_length = min(len,vs1053_chunk_size);
         len -= chunk_length;
-        while ( chunk_length-- ) VS1053_SPI_transfer(0);
+        while ( chunk_length-- ) VS1053_SPI_transfer(value);
     }
     data_mode_off();
 }

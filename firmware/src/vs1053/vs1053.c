@@ -39,6 +39,12 @@
 #define RECONNECT_LIMIT 3
 #define CMD_QUEUE_TIMEOUT_MS 10
 #define CHIP_RESTART_PERIOD_MS 5000     // if it still doesn't work
+// Ending a file (datasheet 10.5.1, 10.5.2). FLAC decoder has a larger buffer (patches document 1.7).
+#define HDAT1_FLAC 0x664C
+#define END_FILL_BYTE_ADDRESS 0x1E06
+#define END_FILL_LENGTH 2052
+#define END_FILL_LENGTH_FLAC 12288
+#define CANCEL_TIMEOUT_MS 1000
 // With less data in the ring buffer it is refilled even if the decoder is waiting.
 // One read per call isn't enough for high bitrates (FLAC).
 #define REFILL_LEVEL 2048
@@ -109,6 +115,8 @@ static void set_vol_register(uint8_t vol);
 static uint8_t VS1053_volume_to_att(uint8_t vol);
 static void cancel_announcement(void);
 static void configure_line_in(void);
+static bool init_chip(void);
+static void end_decoding(bool whole_file);
 
 void VS1053_init(void) {
     VS1053_low_level_init();
@@ -598,6 +606,60 @@ static void VS1053_handle_player(void) {
 	}
 }
 
+/* Resets the chip and sets it up again. Returns false if it doesn't work. */
+static bool init_chip(void) {
+    if (VS1053_low_level_init()) {
+        VS1053B_apply_patch();
+        if (line_in_active) { configure_line_in(); }
+        else { set_vol_register((interrupted && announcement_volume != 0) ? announcement_volume : last_volume); }
+    }
+    return !VS1053_has_failed();
+}
+
+static void send_end_fill_bytes(uint16_t format) {
+    VS1053_wait_ready();
+    VS1053_write_register(SCI_WRAMADDR, END_FILL_BYTE_ADDRESS);
+    uint8_t value = (uint8_t)VS1053_read_register(SCI_WRAM);
+    VS1053_sdi_send_fill(value, (format == HDAT1_FLAC) ? END_FILL_LENGTH_FLAC : END_FILL_LENGTH);
+}
+
+/* Without this the decoder takes the next file or stream as a continuation of
+   the current one. If whole_file is false, what hasn't been played is dropped. */
+static void end_decoding(bool whole_file) {
+    uint8_t data[32];
+
+    VS1053_wait_ready();
+    uint16_t format = VS1053_read_register(SCI_HDAT1);
+
+    if (whole_file) {
+        uint16_t len;
+        while ((len = read_array_from_ringbuffer(data, sizeof(data))) != 0) { VS1053_sdi_send_chunk(data, len); }
+        send_end_fill_bytes(format);
+    }
+    VS1053_wait_ready();
+    if (VS1053_read_register(SCI_HDAT1) != 0) {
+        uint32_t start = millis();
+        VS1053_write_register(SCI_MODE, (1 << SM_SDINEW) | (1 << SM_CANCEL));
+        while (VS1053_read_register(SCI_MODE) & (1 << SM_CANCEL)) {
+            if ((uint32_t)(millis() - start) > CANCEL_TIMEOUT_MS) { break; }
+            // The decoder needs data to notice it, preferably the real ones
+            uint16_t len = read_array_from_ringbuffer(data, sizeof(data));
+            if (len != 0) { VS1053_sdi_send_chunk(data, len); }
+            else { VS1053_sdi_send_zeroes(sizeof(data)); }
+            VS1053_wait_ready();
+        }
+    }
+    if (!whole_file) { send_end_fill_bytes(format); }
+    ringbuffer_clear();
+
+    VS1053_wait_ready();
+    uint16_t left = VS1053_read_register(SCI_HDAT1);
+    if (left != 0 && !VS1053_has_failed()) {
+        SYS_CONSOLE_PRINT("VS1053 is still decoding (%04x), resetting it\r\n", left);
+        init_chip();
+    }
+}
+
 /* A stream is connected again. A file goes on if the decoder can start in the middle of it. */
 static void restart_chip(void) {
     static uint32_t last_failure;
@@ -605,12 +667,7 @@ static void restart_chip(void) {
 
     if (still_failed && (uint32_t)(millis() - last_failure) < CHIP_RESTART_PERIOD_MS) { return; }
     SYS_CONSOLE_PRINT("VS1053 doesn't respond, restarting it (state %d)\r\n", StreamState);
-    if (VS1053_low_level_init()) {
-        VS1053B_apply_patch();
-        if (line_in_active) { configure_line_in(); }
-        else { set_vol_register((interrupted && announcement_volume != 0) ? announcement_volume : last_volume); }
-    }
-    still_failed = VS1053_has_failed();
+    still_failed = !init_chip();
     if (still_failed) {
         last_failure = millis();
         SYS_CONSOLE_PRINT("VS1053 can't be restarted\r\n");
@@ -809,6 +866,7 @@ static void handle_announcement(void) {
     if (announcement_is_active()) {
         if (announcement_handle() == ANNOUNCEMENT_READY) {
             if (!interrupted) { interrupt_playback(); }
+            else { end_decoding(true); }    // the previous announcement
             set_vol_register((announcement_volume != 0) ? announcement_volume : last_volume);
             announcement_play();
         }
@@ -823,6 +881,7 @@ static void handle_announcement(void) {
         safe_free(url);
     }
     else if (interrupted) {
+        end_decoding(true);
         resume_playback();
     }
 }
@@ -942,13 +1001,14 @@ static void VS1053_startPlaying(void) {
 }
   
 static void VS1053_stopPlaying(void) {
-    VS1053_sdi_send_zeroes(2048);
-    ringbuffer_clear();
+    end_decoding(false);
 }
 
 static void VS1053_handle_end_of_file (void) {
     int32_t res;
     
+    /* MP3 and AAC can be looped without a gap, other formats have to be finished first */
+    if (dir_count > 0 || !loop_flag || !file_can_be_resumed) { end_decoding(true); }
     if (dir_count > 0) {
         VS1053_play_next_audio_file_from_directory();   //it handles loops
     }
