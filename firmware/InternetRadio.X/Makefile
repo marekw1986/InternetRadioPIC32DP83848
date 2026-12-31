@@ -109,6 +109,12 @@ help: .help-post
 # work around XC32 v5/v6 crashing on older CPUs (see the file for details)
 -include ../tools/xc32-gmp-shim/shim.mk
 
+# XC32 v6 links a small malloc by default ("lite") that does not merge
+# neighbouring free blocks. The heap fragments until there is no room for the
+# 4 KB RX buffer of a stream. Use the full malloc instead, like v4.35 did.
+# Older XC32 versions may not know this option: remove it when going back.
+export MP_EXTRA_LD_PRE := -mmalloc-variant=binned
+
 # include project implementation makefile
 include nbproject/Makefile-impl.mk
 
